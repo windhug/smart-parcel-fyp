@@ -8,12 +8,13 @@ import { assessBoxState } from "../phase3/boxState.js";
 export function createMockDeviceRouter(
   database: PrismaClient,
   deviceAdapter: DeviceAdapter,
+  mockDeviceAdapter: MockDeviceAdapter | null,
   allowMockDeviceEvents: boolean,
   now: () => Date,
 ): Router {
   const router = Router();
   router.post("/initialize-empty-box", async (_request, response) => {
-    if (!allowMockDeviceEvents || !(deviceAdapter instanceof MockDeviceAdapter)) {
+    if (!allowMockDeviceEvents || !mockDeviceAdapter) {
       sendApiError(response, 404, "MOCK_EVENTS_DISABLED", "Mock device controls are not enabled.");
       return;
     }
@@ -23,7 +24,7 @@ export function createMockDeviceRouter(
       return;
     }
     const at = now();
-    deviceAdapter.setState({
+    mockDeviceAdapter.setState({
       connectionStatus: "CONNECTED",
       parcelPresent: false,
       doorState: "CLOSED",

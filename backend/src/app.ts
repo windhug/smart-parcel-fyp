@@ -2,10 +2,12 @@ import express, { type Express } from "express";
 import type { PrismaClient } from "./generated/prisma/client.js";
 import { prisma } from "./lib/prisma.js";
 import { MockDeviceAdapter } from "./device/MockDeviceAdapter.js";
+import { NotConfiguredDeviceAdapter } from "./device/NotConfiguredDeviceAdapter.js";
+import { DeviceStateBoundary } from "./device/DeviceStateBoundary.js";
 import type { DeviceAdapter } from "./device/DeviceAdapter.js";
 import { mockDeviceEventsEnabled as readMockDevicePolicy } from "./device/mockDevicePolicy.js";
 import { createAuthRouter } from "./auth/authRoutes.js";
-import { requireResident } from "./auth/residentSession.js";
+import { requireResident, secureCookiesByDefault } from "./auth/residentSession.js";
 import { sendApiError } from "./http/errors.js";
 import { createNotificationRouter } from "./routes/notificationRoutes.js";
 import { createParcelRouter } from "./routes/parcelRoutes.js";
@@ -25,6 +27,7 @@ export type AppDependencies = {
   sessionCookieSecure?: boolean;
   accessSessionTtlMs?: number;
   doorOpenTimeoutMs?: number;
+  deviceStateFreshnessMs?: number;
   telegramSender?: TelegramSender;
 };
 
@@ -40,22 +43,28 @@ export function createApp(dependencies: AppDependencies = {}): Express {
   const app = express();
   const database = dependencies.database ?? prisma;
   const now = dependencies.now ?? (() => new Date());
-  const secureCookie = dependencies.sessionCookieSecure ?? process.env.NODE_ENV === "production";
+  const secureCookie = dependencies.sessionCookieSecure ?? secureCookiesByDefault(process.env.NODE_ENV);
   const checkDatabase = dependencies.checkDatabase ?? (async () => database.$queryRaw`SELECT 1`);
   const accessSessionTtlMs = configuredPositiveInteger(dependencies.accessSessionTtlMs, "ACCESS_SESSION_TTL_MS", 10 * 60 * 1000);
   const doorOpenTimeoutMs = configuredPositiveInteger(dependencies.doorOpenTimeoutMs, "DOOR_OPEN_TIMEOUT_MS", 60 * 1000);
-
-  app.disable("x-powered-by");
-  app.use(express.json({ limit: "32kb" }));
-  const deviceAdapter = dependencies.deviceAdapter ?? new MockDeviceAdapter();
-  app.locals.deviceAdapter = deviceAdapter;
-  const telegramSender = dependencies.telegramSender ?? new TelegramBotApiSender(process.env.TELEGRAM_BOT_TOKEN);
-  const doorOpenMonitor = new DoorOpenMonitor(database, deviceAdapter, telegramSender, now, doorOpenTimeoutMs);
-  app.locals.doorOpenMonitor = doorOpenMonitor;
+  const deviceStateFreshnessMs = configuredPositiveInteger(dependencies.deviceStateFreshnessMs, "DEVICE_STATE_FRESHNESS_MS", 120 * 1000);
   const allowMockDeviceEvents = readMockDevicePolicy(
     process.env.NODE_ENV,
     process.env.ENABLE_MOCK_DEVICE_EVENTS,
   );
+  const rawDeviceAdapter = dependencies.deviceAdapter ?? (
+    allowMockDeviceEvents ? new MockDeviceAdapter({ now }) : new NotConfiguredDeviceAdapter(now)
+  );
+  const mockDeviceAdapter = rawDeviceAdapter instanceof MockDeviceAdapter ? rawDeviceAdapter : null;
+  const deviceAdapter = new DeviceStateBoundary(rawDeviceAdapter, database, now, deviceStateFreshnessMs);
+
+  app.disable("x-powered-by");
+  app.use(express.json({ limit: "32kb" }));
+  app.locals.deviceAdapter = deviceAdapter;
+  app.locals.rawDeviceAdapter = rawDeviceAdapter;
+  const telegramSender = dependencies.telegramSender ?? new TelegramBotApiSender(process.env.TELEGRAM_BOT_TOKEN);
+  const doorOpenMonitor = new DoorOpenMonitor(database, deviceAdapter, telegramSender, now, doorOpenTimeoutMs);
+  app.locals.doorOpenMonitor = doorOpenMonitor;
 
   app.get("/health", (_request, response) => {
     response.status(200).json({ status: "ok" });
@@ -72,25 +81,38 @@ export function createApp(dependencies: AppDependencies = {}): Express {
 
   app.use("/api/auth", createAuthRouter({ database, now, secureCookie }));
   app.use("/api/courier", createCourierRouter({
-    database, deviceAdapter, telegramSender, now, accessSessionTtlMs, allowMockDeviceEvents,
+    database, deviceAdapter, mockDeviceAdapter, telegramSender, now, accessSessionTtlMs, allowMockDeviceEvents,
     checkDoorTimeout: () => doorOpenMonitor.checkOnce(),
   }));
   app.use("/api", requireResident(database, now, secureCookie));
   app.use("/api", createCollectionRouter({
-    database, deviceAdapter, telegramSender, now, accessSessionTtlMs, allowMockDeviceEvents,
+    database, deviceAdapter, mockDeviceAdapter, telegramSender, now, accessSessionTtlMs, allowMockDeviceEvents,
     checkDoorTimeout: () => doorOpenMonitor.checkOnce(),
   }));
-  app.use("/api/mock-device", createMockDeviceRouter(database, deviceAdapter, allowMockDeviceEvents, now));
+  app.use("/api/mock-device", createMockDeviceRouter(database, deviceAdapter, mockDeviceAdapter, allowMockDeviceEvents, now));
   app.use("/api/profile", createProfileRouter(database));
   app.use("/api/parcels", createParcelRouter(database, now));
   app.use("/api/notifications", createNotificationRouter(database, now));
   app.get("/api/device-state", async (_request, response) => {
     try {
       const snapshot = await deviceAdapter.readState();
+      const lastKnown = await deviceAdapter.readLastKnownState();
       response.status(200).json({
         deviceState: snapshot,
+        lastKnownDeviceState: lastKnown ? {
+          source: lastKnown.source,
+          connectionStatus: lastKnown.connectionStatus,
+          parcelPresent: lastKnown.parcelPresent,
+          doorState: lastKnown.doorState,
+          lockState: lastKnown.lockState,
+          buzzerState: lastKnown.buzzerState,
+          observedAt: lastKnown.observedAt,
+          receivedAt: lastKnown.receivedAt,
+          freshness: "STALE",
+          errorCode: null,
+        } : null,
         boxAvailability: assessBoxState(snapshot, false),
-        mockControlsEnabled: allowMockDeviceEvents && deviceAdapter instanceof MockDeviceAdapter,
+        mockControlsEnabled: allowMockDeviceEvents && mockDeviceAdapter !== null,
       });
     } catch {
       sendApiError(response, 503, "DEVICE_STATE_UNAVAILABLE", "Device state is currently unavailable.");

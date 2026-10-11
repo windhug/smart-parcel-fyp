@@ -11,6 +11,7 @@ export type MockDeviceAdapterOptions = {
 };
 
 export class MockDeviceAdapter implements DeviceAdapter {
+  readonly source = "MOCK" as const;
   private readonly now: () => Date;
   private readonly handledCommandIds = new Set<string>();
   private state: DeviceSnapshot;
@@ -18,7 +19,7 @@ export class MockDeviceAdapter implements DeviceAdapter {
   constructor(options: MockDeviceAdapterOptions = {}) {
     this.now = options.now ?? (() => new Date());
     this.state = {
-      source: "MOCK",
+      source: this.source,
       connectionStatus: "UNKNOWN",
       parcelPresent: null,
       doorState: "UNKNOWN",

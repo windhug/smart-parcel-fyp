@@ -38,7 +38,7 @@ export const courierApi = {
   verify: (trackingNumber: string) => request<{
     delivery: { trackingNumber: string };
     session: CourierSession;
-    box: { state: "UNLOCKED"; source: "MOCK" | "DEVICE" };
+    box: { state: "UNLOCKED"; source: "MOCK" | "DEVICE" | "NOT_CONFIGURED" };
   }>("/courier/verify", { method: "POST", body: JSON.stringify({ trackingNumber }) }),
   event: (accessToken: string, event: "DOOR_OPEN" | "PARCEL_PRESENT" | "DOOR_CLOSED") => request<{
     completed?: boolean;

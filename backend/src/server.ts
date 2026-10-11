@@ -1,16 +1,15 @@
 import "dotenv/config";
 import { createApp } from "./app.js";
-import { MockDeviceAdapter } from "./device/MockDeviceAdapter.js";
 import { prisma } from "./lib/prisma.js";
+import { failInterruptedAccessSessions } from "./phase3/startupRecovery.js";
 
 const port = Number(process.env.PORT ?? 3000);
 if (!Number.isInteger(port) || port < 1 || port > 65_535) {
   throw new Error("PORT must be a valid TCP port number.");
 }
 
-const app = createApp({
-  deviceAdapter: new MockDeviceAdapter(),
-});
+await failInterruptedAccessSessions(prisma, new Date());
+const app = createApp();
 const monitorIntervalMs = Number(process.env.DEVICE_MONITOR_INTERVAL_MS ?? 1_000);
 if (!Number.isSafeInteger(monitorIntervalMs) || monitorIntervalMs <= 0) {
   throw new Error("DEVICE_MONITOR_INTERVAL_MS must be a positive integer.");

@@ -1,7 +1,7 @@
 import { randomBytes } from "node:crypto";
 import { Router } from "express";
 import { ParcelStatus, type PrismaClient } from "../generated/prisma/client.js";
-import type { DeviceAdapter } from "../device/DeviceAdapter.js";
+import { hasCurrentDeviceState, hasFreshCommandReadback, type DeviceAdapter } from "../device/DeviceAdapter.js";
 import { MockDeviceAdapter } from "../device/MockDeviceAdapter.js";
 import { isUniqueConstraintError, sendApiError } from "../http/errors.js";
 import { dispatchTelegramAlert, type TelegramSender } from "../notifications/telegram.js";
@@ -19,6 +19,7 @@ type MockEvent = "DOOR_OPEN" | "PARCEL_PRESENT" | "PARCEL_REMOVED" | "DOOR_CLOSE
 export type CourierRouteOptions = {
   database: PrismaClient;
   deviceAdapter: DeviceAdapter;
+  mockDeviceAdapter: MockDeviceAdapter | null;
   telegramSender: TelegramSender;
   now: () => Date;
   accessSessionTtlMs: number;
@@ -109,7 +110,7 @@ async function failSession(
 }
 
 export function createCourierRouter(options: CourierRouteOptions): Router {
-  const { database, deviceAdapter, telegramSender, now, accessSessionTtlMs, allowMockDeviceEvents } = options;
+  const { database, deviceAdapter, mockDeviceAdapter, telegramSender, now, accessSessionTtlMs, allowMockDeviceEvents } = options;
   const router = Router();
 
   router.post("/verify", async (request, response) => {
@@ -276,10 +277,10 @@ export function createCourierRouter(options: CourierRouteOptions): Router {
 
     const unlock = await executeDeviceCommand(deviceAdapter, session, "UNLOCK", now());
     const unlockedState = await deviceAdapter.readState();
-    const unlockConfirmed = unlock.status === "ACKNOWLEDGED" && unlockedState.connectionStatus === "CONNECTED" &&
+    const unlockConfirmed = hasFreshCommandReadback(unlockedState, unlock) &&
       unlockedState.lockState === "UNLOCKED" && unlockedState.doorState === "CLOSED" && unlockedState.parcelPresent === false;
     if (!unlockConfirmed) {
-      if (unlockedState.connectionStatus === "CONNECTED" && unlockedState.doorState === "CLOSED" && unlockedState.lockState === "UNLOCKED") {
+      if (hasCurrentDeviceState(unlockedState) && unlockedState.doorState === "CLOSED" && unlockedState.lockState === "UNLOCKED") {
         await executeDeviceCommand(deviceAdapter, session, "RELOCK", now()).catch(() => undefined);
       }
       await failSession(database, telegramSender, now, { id: session.id, parcelId: parcel.id, residentId: parcel.residentId, status: "ACTIVE", trackingNumber: parcel.trackingNumber }, "UNLOCK_FAILED");
@@ -303,7 +304,7 @@ export function createCourierRouter(options: CourierRouteOptions): Router {
   });
 
   router.post("/session/events", async (request, response) => {
-    if (!allowMockDeviceEvents || !(deviceAdapter instanceof MockDeviceAdapter)) {
+    if (!allowMockDeviceEvents || !mockDeviceAdapter) {
       sendApiError(response, 404, "MOCK_EVENTS_DISABLED", "Mock device events are not enabled.");
       return;
     }
@@ -327,7 +328,7 @@ export function createCourierRouter(options: CourierRouteOptions): Router {
     }
 
     const currentTime = now();
-    const snapshot = await deviceAdapter.readState();
+    let snapshot = await deviceAdapter.readState();
     const safeClose = event === "DOOR_CLOSED" && session.doorOpenedAt !== null && snapshot.doorState === "OPEN";
     const isExpired = session.expiresAt.getTime() <= currentTime.getTime() || session.status === "EXPIRED";
     if (isExpired && !safeClose) {
@@ -338,6 +339,11 @@ export function createCourierRouter(options: CourierRouteOptions): Router {
     if (session.status !== "ACTIVE" && !safeClose) {
       sendApiError(response, 410, "ACCESS_SESSION_INACTIVE", "This delivery session is no longer active.");
       return;
+    }
+    if (safeClose && snapshot.freshness === "STALE" && snapshot.connectionStatus === "CONNECTED") {
+      // In the mock flow, the session-authorized door-close event is a new logical report.
+      mockDeviceAdapter.setState({ observedAt: currentTime });
+      snapshot = await deviceAdapter.readState();
     }
     if (!hasKnownOpenSessionState(snapshot)) {
       await failSession(database, telegramSender, now, { ...session, trackingNumber: session.parcel.trackingNumber }, "DEVICE_STATE_UNKNOWN");
@@ -351,7 +357,7 @@ export function createCourierRouter(options: CourierRouteOptions): Router {
         return;
       }
       const at = now();
-      deviceAdapter.setState({ doorState: "OPEN", observedAt: at });
+      mockDeviceAdapter.setState({ doorState: "OPEN", observedAt: at });
       await database.$transaction([
         database.accessSession.update({ where: { id: session.id }, data: { doorOpenedAt: at } }),
         database.auditLog.create({ data: { eventType: "BOX_DOOR_OPENED", actorType: "COURIER", parcelId: session.parcelId, actorResidentId: session.parcel.residentId, accessSessionId: session.id } }),
@@ -367,7 +373,7 @@ export function createCourierRouter(options: CourierRouteOptions): Router {
         return;
       }
       const at = now();
-      deviceAdapter.setState({ parcelPresent: true, observedAt: at });
+      mockDeviceAdapter.setState({ parcelPresent: true, observedAt: at });
       await database.$transaction([
         database.accessSession.update({ where: { id: session.id }, data: { parcelDetectedAt: at } }),
         database.auditLog.create({ data: { eventType: "PARCEL_PRESENCE_DETECTED", actorType: "DEVICE", parcelId: session.parcelId, actorResidentId: session.parcel.residentId, accessSessionId: session.id } }),
@@ -381,14 +387,14 @@ export function createCourierRouter(options: CourierRouteOptions): Router {
       return;
     }
     const closedAt = now();
-    deviceAdapter.setState({ doorState: "CLOSED", observedAt: closedAt });
+    mockDeviceAdapter.setState({ doorState: "CLOSED", observedAt: closedAt });
     await database.accessSession.updateMany({ where: { id: session.id, doorClosedAt: null }, data: { doorClosedAt: closedAt } });
     const buzzerOff = snapshot.buzzerState === "ON"
       ? await executeDeviceCommand(deviceAdapter, session, "BUZZER_OFF", closedAt)
       : null;
     const relock = await executeDeviceCommand(deviceAdapter, session, "RELOCK", closedAt);
     const lockedState = await deviceAdapter.readState();
-    const relockSucceeded = relock.status === "ACKNOWLEDGED" && lockedState.connectionStatus === "CONNECTED" &&
+    const relockSucceeded = hasFreshCommandReadback(lockedState, relock) &&
       lockedState.doorState === "CLOSED" && lockedState.lockState === "LOCKED" && lockedState.parcelPresent !== null;
     if (!relockSucceeded) {
       await failSession(database, telegramSender, now, { ...session, trackingNumber: session.parcel.trackingNumber }, "RELOCK_FAILED");

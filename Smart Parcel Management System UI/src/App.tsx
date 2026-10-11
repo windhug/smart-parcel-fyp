@@ -1694,9 +1694,9 @@ function CourierDepositPage() {
             <div className="space-y-3 mb-5">
               {[
                 { label: 'QR Scan', done: step !== 'scan', text: step !== 'scan' ? '✓ Parcel QR scanned' : 'Pending scan' },
-                { label: 'Verification', done: step === 'deposit' || step === 'done', text: step === 'deposit' || step === 'done' ? '✓ TRK-2024-0901 verified' : 'Pending verification' },
-                { label: 'Parcel Deposit', done: step === 'done', text: step === 'done' ? '✓ Deposited into Guardian Box' : 'Pending deposit' },
-                { label: 'Sensor Detection', done: step === 'done', text: step === 'done' ? '✓ Parcel detected' : 'Pending detection' },
+                { label: 'Verification', done: step === 'deposit', text: step === 'deposit' ? '✓ Identifier verified' : 'Pending verification' },
+                { label: 'Parcel Deposit', done: false, text: 'Pending deposit' },
+                { label: 'Sensor Detection', done: false, text: 'Pending detection' },
               ].map(s => (
                 <div key={s.label} className={`rounded-xl p-3 border text-xs ${s.done ? 'bg-green-50 border-green-200' : 'bg-slate-50 border-slate-200'}`}>
                   <p className="font-semibold text-slate-800 mb-0.5">{s.label}</p>

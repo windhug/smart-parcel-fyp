@@ -53,7 +53,7 @@ export type WebsiteNotification = {
 };
 
 export type DeviceState = {
-  source: "MOCK" | "DEVICE";
+  source: "MOCK" | "DEVICE" | "NOT_CONFIGURED";
   connectionStatus: "CONNECTED" | "DISCONNECTED" | "UNKNOWN";
   parcelPresent: boolean | null;
   doorState: "OPEN" | "CLOSED" | "UNKNOWN";
@@ -61,6 +61,8 @@ export type DeviceState = {
   buzzerState: "ON" | "OFF" | "UNKNOWN";
   observedAt: string | null;
   receivedAt: string;
+  freshness: "CURRENT" | "STALE" | "UNKNOWN";
+  errorCode: "NOT_CONFIGURED" | "READ_FAILED" | "DISCONNECTED" | null;
 };
 
 export type BoxAvailability = {
@@ -139,7 +141,12 @@ export const api = {
   profile: () => request<{ resident: Resident }>("/profile"),
   updateProfile: (input: { fullName?: string; email?: string; telegramChatId?: string | null }) =>
     request<{ resident: Resident }>("/profile", { method: "PATCH", body: JSON.stringify(input) }),
-  deviceState: () => request<{ deviceState: DeviceState; boxAvailability: BoxAvailability; mockControlsEnabled: boolean }>("/device-state"),
+  deviceState: () => request<{
+    deviceState: DeviceState;
+    lastKnownDeviceState: DeviceState | null;
+    boxAvailability: BoxAvailability;
+    mockControlsEnabled: boolean;
+  }>("/device-state"),
   startCollection: (parcelId: string) => request<{
     session: { id: string; type: "COLLECTION"; status: string; expiresAt: string; awaitingConfirmation: boolean };
     parcel: { id: string; trackingNumber: string; status: ParcelStatus };

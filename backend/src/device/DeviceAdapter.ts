@@ -2,7 +2,9 @@ export type DeviceConnectionStatus = "CONNECTED" | "DISCONNECTED" | "UNKNOWN";
 export type DoorState = "OPEN" | "CLOSED" | "UNKNOWN";
 export type LockState = "LOCKED" | "UNLOCKED" | "UNKNOWN";
 export type BuzzerState = "ON" | "OFF" | "UNKNOWN";
-export type DeviceStateSource = "MOCK" | "DEVICE";
+export type DeviceStateSource = "MOCK" | "DEVICE" | "NOT_CONFIGURED";
+export type DeviceStateFreshness = "CURRENT" | "STALE" | "UNKNOWN";
+export type DeviceStateError = "NOT_CONFIGURED" | "READ_FAILED" | "DISCONNECTED" | null;
 
 export type DeviceSnapshot = {
   source: DeviceStateSource;
@@ -13,6 +15,10 @@ export type DeviceSnapshot = {
   buzzerState: BuzzerState;
   observedAt: Date | null;
   receivedAt: Date;
+  /** Added by the application boundary; raw adapters may omit it. */
+  freshness?: DeviceStateFreshness;
+  /** A safe logical error code. Transport details must not be included. */
+  errorCode?: DeviceStateError;
 };
 
 export type DeviceCommandAction = "UNLOCK" | "RELOCK" | "BUZZER_ON" | "BUZZER_OFF";
@@ -33,12 +39,23 @@ export type DeviceCommandResult =
   | {
       status: "REJECTED" | "UNAVAILABLE";
       commandId: string;
-      reason: "INVALID_COMMAND" | "DUPLICATE" | "EXPIRED" | "DEVICE_NOT_CONNECTED";
+      reason: "INVALID_COMMAND" | "DUPLICATE" | "EXPIRED" | "DEVICE_NOT_CONNECTED" | "NOT_CONFIGURED" | "DEVICE_ERROR";
       acknowledgedAt: null;
     };
 
+export function hasCurrentDeviceState(snapshot: DeviceSnapshot): boolean {
+  return snapshot.freshness === "CURRENT" && snapshot.connectionStatus === "CONNECTED";
+}
+
+export function hasFreshCommandReadback(snapshot: DeviceSnapshot, result: DeviceCommandResult): boolean {
+  return result.status === "ACKNOWLEDGED" &&
+    hasCurrentDeviceState(snapshot) &&
+    snapshot.receivedAt.getTime() >= result.acknowledgedAt.getTime();
+}
+
 /** Logical device boundary. Transport and hardware details remain intentionally unspecified. */
 export interface DeviceAdapter {
+  readonly source: DeviceStateSource;
   readState(): Promise<DeviceSnapshot>;
   executeCommand(command: DeviceCommand): Promise<DeviceCommandResult>;
 }

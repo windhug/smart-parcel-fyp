@@ -104,6 +104,7 @@ function harness(options: {
   initialState?: Partial<Awaited<ReturnType<MockDeviceAdapter["readState"]>>>;
   ttlMs?: number;
   doorTimeoutMs?: number;
+  freshnessMs?: number;
   failTelegram?: boolean;
   failRelock?: boolean;
 } = {}) {
@@ -130,6 +131,7 @@ function harness(options: {
     now,
     accessSessionTtlMs: options.ttlMs ?? 10_000,
     doorOpenTimeoutMs: options.doorTimeoutMs ?? 1_000,
+    deviceStateFreshnessMs: options.freshnessMs ?? 120_000,
     telegramSender,
   });
   return {
@@ -279,6 +281,52 @@ test("a device state becoming unknown mid-delivery fails safely and blocks anoth
   assert.equal((await prisma.parcel.findUnique({ where: { id: parcel.id } }))?.status, "VERIFIED");
   assert.equal((await prisma.accessSession.findFirst({ where: { parcelId: parcel.id, type: "DELIVERY" } }))?.status, "FAILED");
   assert.equal((await verify(baseUrl, parcel.trackingNumber)).status, 503, "new access remains blocked while the box state is unknown");
+});
+
+test("device disconnection during an active delivery fails the session without advancing parcel status", async (context) => {
+  const testApp = harness();
+  const { server, baseUrl } = await testApp.start();
+  const residentIds: string[] = [];
+  context.after(async () => { await closeTestServer(server); await cleanResidents(residentIds); });
+  const resident = await registerResident(baseUrl);
+  residentIds.push(resident.id);
+  const parcel = await createParcel(baseUrl, resident);
+  await establishEmpty(testApp.device, testApp.now());
+  const session = (await (await verify(baseUrl, parcel.trackingNumber)).json() as { session: { id: string; accessToken: string } }).session;
+  assert.equal((await courierEvent(baseUrl, session.accessToken, "DOOR_OPEN")).status, 200);
+
+  testApp.device.setState({ connectionStatus: "DISCONNECTED" });
+  const stopped = await courierEvent(baseUrl, session.accessToken, "PARCEL_PRESENT");
+  assert.equal(stopped.status, 503);
+  const savedSession = await prisma.accessSession.findUnique({ where: { id: session.id } });
+  assert.equal(savedSession?.status, "FAILED");
+  assert.equal(savedSession?.failureReason, "DEVICE_STATE_UNKNOWN");
+  assert.equal((await prisma.parcel.findUnique({ where: { id: parcel.id } }))?.status, "VERIFIED");
+  assert.equal((await verify(baseUrl, parcel.trackingNumber)).status, 503, "new access remains blocked until current state is re-established");
+});
+
+test("a stale open-door mock session can perform only its authorized safe-close and relock path", async (context) => {
+  const testApp = harness({ freshnessMs: 1_000 });
+  const { server, baseUrl } = await testApp.start();
+  const residentIds: string[] = [];
+  context.after(async () => { await closeTestServer(server); await cleanResidents(residentIds); });
+  const resident = await registerResident(baseUrl);
+  residentIds.push(resident.id);
+  const parcel = await createParcel(baseUrl, resident);
+  await establishEmpty(testApp.device, testApp.now());
+  const verified = await verify(baseUrl, parcel.trackingNumber);
+  const session = (await verified.json() as { session: { id: string; accessToken: string } }).session;
+  assert.equal(await verified.status, 201);
+  assert.equal((await courierEvent(baseUrl, session.accessToken, "DOOR_OPEN")).status, 200);
+
+  testApp.advance(1_001);
+  const safelyClosed = await courierEvent(baseUrl, session.accessToken, "DOOR_CLOSED");
+  assert.equal(safelyClosed.status, 409, "the empty delivery is not completed merely by safe closure");
+  const deviceState = await testApp.device.readState();
+  assert.equal(deviceState.doorState, "CLOSED");
+  assert.equal(deviceState.lockState, "LOCKED");
+  assert.equal((await prisma.parcel.findUnique({ where: { id: parcel.id } }))?.status, "VERIFIED");
+  assert.equal((await verify(baseUrl, parcel.trackingNumber)).status, 201, "a fresh empty/closed/locked box can retry the VERIFIED parcel");
 });
 
 test("Resident collection enforces ownership, removal, relock, and final confirmation", async (context) => {

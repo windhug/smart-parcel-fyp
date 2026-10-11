@@ -160,7 +160,7 @@ The user approved Phase 1 and requested its commit and GitHub push. Commit `8d86
 
 ## 2026-10-11 — Phase 3: Mocked delivery, collection, and notifications
 
-**Result: implemented and locally verified after explicit user approval. No commit or push was made.** Git remains on `main` at `f174aad`; Phase 3 changes are uncommitted and await user review. The working tree was clean at Phase 3 entry.
+**Result: implemented, verified, approved, and committed as `95fb159 Implement Phase 3 delivery and collection workflows`.** The commit was later pushed manually by the user through GitHub Desktop. At Phase 4 entry, `main` and `origin/main` were synchronized at `95fb159` and the working tree was clean.
 
 ### Schema and migration
 
@@ -208,19 +208,57 @@ The user approved Phase 1 and requested its commit and GitHub push. Commit `8d86
 
 ### Known limitations and remaining issues
 
-- Mock device state is in memory and resets to unknown on backend restart. It is not durable physical telemetry. Unknown state fails closed until explicitly re-established in the development mock. Mock manipulation routes are disabled by default and require the explicit development/test environment and opt-in flag described above.
+- At the end of Phase 3, mock device state was in memory and reset to unknown on backend restart. Phase 4 below adds a separate persisted last-known snapshot, which is never treated as live after restart.
 - Real QR scanner, ESP32 transport, all sensor/lock hardware, and physical feedback remain TBD. Controlled tracking identifier matching is not real-world courier identity verification.
 - Telegram destination setup is an optional Resident field only; the bot account-linking/verification process is unresolved. A missing token or rejected send is recorded as a failed Telegram notification and does not fail parcel state.
 - Session TTL and door-open warning defaults in `.env.example` are development defaults only; final thresholds require prototype/hardware validation.
 - An expired session can use the mock door-close/relock safety path but cannot advance parcel status. If a collection physically removes a parcel but its session expires before completing the relock/confirmation process, Resident recovery may require re-establishing mock/device state; no automatic recovery workflow is claimed.
-- No commit or push was made. User handles all pushes in GitHub Desktop.
+- The Phase 3 commit is `95fb159`; the user synchronized it to `origin/main` through GitHub Desktop. User handles all future pushes in GitHub Desktop.
 
 ---
 
 ## Remaining work and phases
 
-### Phase 4 — Hardware integration and evaluation
+## 2026-10-11 — Phase 4: Hardware readiness, recovery, and evaluation support
 
-Not started. After hardware validation and separate approval: confirm component choices and protocol, connect hardware through the adapter boundary, record measured thresholds/timeouts, run PRD acceptance scenarios, conduct a modest user assessment, and update diagrams/report to reflect the actual implementation. Unconfirmed sensor models, GPIO, voltage/current, QR scanner, power arrangement, lock driver, and communication protocol remain TBD.
+**Result: implemented locally and verified; awaiting user review. No commit or push was made.** Phase 4 started from clean `main` at `95fb159`, synchronized with `origin/main`. `HEAD` remains `95fb159`; Phase 4 files are uncommitted. No branch/history operations were performed.
 
-**Current next step: Phase 3 review/approval by the user after verification of the fail-closed mock-route fix. Do not commit, push, or start Phase 4 without separate explicit approval.**
+### Device boundary and state safety
+
+- Kept `DeviceAdapter` transport-neutral. Its logical contract covers source, connection status, parcel presence, door, lock, buzzer, timestamps, unlock/relock/buzzer commands, and command outcomes. No ESP32 protocol or hardware detail was selected.
+- Added `NotConfiguredDeviceAdapter` as the safe default unless mock controls are explicitly enabled in `development`/`test`. It reports `NOT_CONFIGURED`/unknown state and unavailable commands; it does not simulate physical communication. Mock manipulation remains disabled by default and continues to require exact environment plus explicit `ENABLE_MOCK_DEVICE_EVENTS=true` and a mock adapter.
+- Added `DeviceStateBoundary`. It classifies reports as `CURRENT`, `STALE`, or `UNKNOWN`; rejects out-of-order reports; and maps read/command exceptions to safe unknown/unavailable results. The configured `DEVICE_STATE_FRESHNESS_MS` default is `120000` milliseconds for development only, not a finalized FYP requirement.
+- The existing `DeviceState` table now stores the latest confirmed logical snapshot under the prototype key `guardian-box`. Only fresh confirmed reports are persisted. The API exposes the current report separately from a `STALE` last-known row; persisted state is never restored as live after restart. Box availability and workflow checks require current state. Unlock/relock success additionally requires a fresh readback at or after the command acknowledgement.
+- Backend startup calls `failInterruptedAccessSessions`: remaining `ACTIVE` sessions become `FAILED` with `failureReason=BACKEND_RESTART`; an audit record and best-effort website security notification are recorded. Restart recovery does not modify parcel status, issue a device command, or infer occupancy. New access remains blocked until state is re-established. In mock mode only, a session-authorized door-close event may refresh a stale prior connected/open report before the safe-close/relock checks; it still cannot complete an incomplete parcel workflow. Unresolved physical conditions may need inspection/manual intervention.
+- No Prisma schema migration was required; the existing `DeviceState` fields are sufficient. Prisma reports four migrations and the local database is up to date.
+
+### Active UI, security, and evaluation documents
+
+- Updated the Resident device status display to distinguish current report, stale last-known snapshot, and unknown/unavailable state. Collection UI enablement requires `freshness=CURRENT` in addition to the existing physical conditions.
+- Corrected the six obsolete `TS2367` comparisons in the unreachable legacy Courier deposit summary. The legacy Courier dashboard/deposit/profile source remains in the repository but is not part of the active user flow.
+- Changed the cookie default to Secure unless `NODE_ENV` is explicitly `development` or `test`. Existing bcrypt password hashing, opaque server-side sessions with hashed tokens, HttpOnly cookies, ownership checks, Courier capability-token hashing, replay/status protections, strict mock-route gating, and backend-only Telegram secrets remain in place.
+- Reviewed API ownership and payload boundaries: public Courier verification returns the controlled parcel/session details only; Resident parcel/collection routes remain owner-scoped; status changes remain server-controlled; `.env` is ignored and secrets are not in source control.
+- Added `docs/PHASE4_VALIDATION_PLAN.md` with blank repeatable records for all requested registration, delivery, collection, state-failure, restart/disconnection, website-notification, and Telegram scenarios. No repetition count or actual results are filled in.
+- Added `docs/PHASE4_USER_ASSESSMENT_TEMPLATE.md` for the original objective's later user assessment. It has blank task/rating/comment fields and contains no participant or result data.
+- Updated backend README and this handoff to distinguish implemented software, mock-only behavior, unresolved hardware, and physical validation still pending. Telegram remains optional; prototype testing requires manually configuring a destination the bot can message. No account-linking workflow was added.
+
+### Verification performed
+
+- `pnpm exec prisma validate`: passed.
+- `pnpm exec prisma migrate status`: four migrations found; database schema up to date. No migration was required for Phase 4.
+- Backend `pnpm run typecheck`: passed.
+- Backend `pnpm run build`: passed; Prisma Client generation completed.
+- Backend `pnpm test`: all 31 tests passed, including restart recovery, post-restart stale-state behavior, freshness classification, out-of-order report rejection, disconnect during an active delivery, stale-door safe-close recovery, safe adapter read/command failures, cookie defaults, and existing Phase 1–3 workflows/mock-route tests.
+- Frontend `pnpm exec tsc --noEmit -p tsconfig.json`: passed, including cleanup of the six legacy Courier comparison errors.
+- Frontend `pnpm run build`: Vite production build passed.
+- `git diff --check`: passed after the continuity-file updates; Git emitted only the existing LF-to-CRLF normalization notices.
+
+### Remaining hardware work and unresolved blockers
+
+- No real device adapter, ESP32 transport, QR scanner, or sensor was connected or tested. The protocol-specific event ingress that would feed physical reports into delivery/collection progression remains unresolved with the communication protocol; the current event routes are intentionally mock-only.
+- Parcel-presence sensor model, QR scanner/camera model, board/component models, GPIO, voltage/current, power arrangement, lock driver (including relay vs MOSFET), physical lock-position feedback, and final timeout/freshness/threshold values remain TBD unless separately confirmed in project documents.
+- Motorized automatic door closing remains outside the MVP. Door closing is manual; electronic relocking is requested after confirmed closure.
+- Physical validation scenarios and user assessment have not been run. A lock/relock failure, stale/unknown physical state, or incomplete physical session may require on-site inspection; the software does not claim the box is empty or automatically complete a parcel workflow after restart.
+- Telegram destination/bot-linking remains manual and optional. For prototype testing, keep `TELEGRAM_BOT_TOKEN` in ignored `.env` and configure a Resident destination that the bot can message. Do not copy secrets into validation notes.
+
+**Current next step: Phase 4 review and approval by the user. Do not commit or push; the user handles pushes through GitHub Desktop.**

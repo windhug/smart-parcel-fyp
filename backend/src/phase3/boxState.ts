@@ -11,6 +11,7 @@ export function assessBoxState(
   expectedPresence: boolean,
 ): BoxAssessment {
   if (
+    snapshot.freshness !== "CURRENT" ||
     snapshot.connectionStatus !== "CONNECTED" ||
     snapshot.parcelPresent === null ||
     snapshot.doorState === "UNKNOWN" ||
@@ -43,7 +44,8 @@ export function assessBoxState(
 }
 
 export function hasKnownOpenSessionState(snapshot: DeviceSnapshot): boolean {
-  return snapshot.connectionStatus === "CONNECTED" &&
+  return snapshot.freshness === "CURRENT" &&
+    snapshot.connectionStatus === "CONNECTED" &&
     snapshot.doorState !== "UNKNOWN" &&
     snapshot.lockState !== "UNKNOWN" &&
     snapshot.parcelPresent !== null;

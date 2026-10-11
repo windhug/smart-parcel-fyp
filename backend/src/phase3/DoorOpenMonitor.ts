@@ -1,5 +1,6 @@
 import type { PrismaClient } from "../generated/prisma/client.js";
 import type { DeviceAdapter } from "../device/DeviceAdapter.js";
+import { hasCurrentDeviceState } from "../device/DeviceAdapter.js";
 import { dispatchTelegramAlert, type TelegramSender } from "../notifications/telegram.js";
 import { executeDeviceCommand, expireAccessSessions } from "./accessSession.js";
 
@@ -16,7 +17,7 @@ export class DoorOpenMonitor {
     const currentTime = this.now();
     await expireAccessSessions(this.database, currentTime, this.deviceAdapter);
     const snapshot = await this.deviceAdapter.readState().catch(() => null);
-    if (!snapshot || snapshot.connectionStatus !== "CONNECTED" || snapshot.doorState !== "OPEN") return;
+    if (!snapshot || !hasCurrentDeviceState(snapshot) || snapshot.doorState !== "OPEN") return;
     const sessions = await this.database.accessSession.findMany({
       where: {
         status: { in: ["ACTIVE", "EXPIRED", "FAILED"] },

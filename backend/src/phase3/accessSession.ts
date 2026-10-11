@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import type { PrismaClient } from "../generated/prisma/client.js";
-import type { DeviceAdapter, DeviceCommandAction, DeviceCommandResult } from "../device/DeviceAdapter.js";
+import { hasFreshCommandReadback, hasCurrentDeviceState, type DeviceAdapter, type DeviceCommandAction, type DeviceCommandResult } from "../device/DeviceAdapter.js";
 
 export function hashAccessToken(token: string): string {
   return createHash("sha256").update(token).digest("hex");
@@ -20,10 +20,10 @@ export async function expireAccessSessions(database: PrismaClient, now: Date, de
     let relockResult = "NOT_ATTEMPTED";
     if (deviceAdapter) {
       const snapshot = await deviceAdapter.readState().catch(() => null);
-      if (snapshot?.connectionStatus === "CONNECTED" && snapshot.doorState === "CLOSED" && snapshot.lockState === "UNLOCKED") {
+      if (snapshot && hasCurrentDeviceState(snapshot) && snapshot.doorState === "CLOSED" && snapshot.lockState === "UNLOCKED") {
         const result = await executeDeviceCommand(deviceAdapter, session, "RELOCK", now).catch(() => null);
         const after = await deviceAdapter.readState().catch(() => null);
-        relockResult = result?.status === "ACKNOWLEDGED" && after?.connectionStatus === "CONNECTED" && after.doorState === "CLOSED" && after.lockState === "LOCKED"
+        relockResult = result && after && hasFreshCommandReadback(after, result) && after.doorState === "CLOSED" && after.lockState === "LOCKED"
           ? "ACKNOWLEDGED"
           : "FAILED";
       }

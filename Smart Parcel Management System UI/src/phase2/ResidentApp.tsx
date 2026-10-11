@@ -147,28 +147,41 @@ function EmptyState({ title, message, action }: { title: string; message: string
   return <div className="rounded-2xl border border-dashed border-slate-300 bg-white px-5 py-12 text-center"><div className="mb-3 text-3xl">📭</div><h3 className="font-semibold text-slate-800">{title}</h3><p className="mx-auto mt-1 max-w-md text-sm text-slate-500">{message}</p>{action && <div className="mt-5">{action}</div>}</div>;
 }
 
-function DeviceStatusCard({ state, availability, unavailable }: { state: DeviceState | null; availability: BoxAvailability | null; unavailable: boolean }) {
+function DeviceStatusCard({ state, lastKnownDeviceState, availability, unavailable }: {
+  state: DeviceState | null;
+  lastKnownDeviceState: DeviceState | null;
+  availability: BoxAvailability | null;
+  unavailable: boolean;
+}) {
+  const knownNow = state?.freshness === "CURRENT";
   const unknownLabel = "Unknown / unavailable";
   const values = [
-    { label: "Connection", value: state?.connectionStatus ?? unknownLabel },
-    { label: "Parcel presence", value: state?.parcelPresent === null || state?.parcelPresent === undefined ? unknownLabel : state.parcelPresent ? "Present" : "Not detected" },
-    { label: "Door", value: state?.doorState ?? unknownLabel },
-    { label: "Electronic lock", value: state?.lockState ?? unknownLabel },
+    { label: "Connection", value: knownNow ? state.connectionStatus : unknownLabel },
+    { label: "Parcel presence", value: knownNow && state.parcelPresent !== null ? state.parcelPresent ? "Present" : "Not detected" : unknownLabel },
+    { label: "Door", value: knownNow ? state.doorState : unknownLabel },
+    { label: "Electronic lock", value: knownNow ? state.lockState : unknownLabel },
   ];
+  const freshnessLabel = unavailable || !state || state.freshness === "UNKNOWN"
+    ? "Unknown / unavailable"
+    : state.freshness === "STALE" ? "Stale last-known state" : "Current report";
+  const lastKnownText = lastKnownDeviceState
+    ? `${lastKnownDeviceState.parcelPresent === null ? "Presence unknown" : lastKnownDeviceState.parcelPresent ? "Parcel present" : "No parcel detected"}; door ${lastKnownDeviceState.doorState.toLowerCase()}; lock ${lastKnownDeviceState.lockState.toLowerCase()}.`
+    : "No persisted confirmed device report is available.";
   return (
     <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
       <div className="flex items-start justify-between gap-4">
-        <div><p className="text-sm font-bold text-slate-900">Guardian Box status</p><p className="mt-1 text-xs text-slate-500">Only reported device values are shown.</p></div>
-        <span className="rounded-full bg-amber-50 px-2.5 py-1 text-xs font-semibold text-amber-800">{unavailable || !state || state.connectionStatus !== "CONNECTED" ? "Unverified" : "Reported"}</span>
+        <div><p className="text-sm font-bold text-slate-900">Guardian Box status</p><p className="mt-1 text-xs text-slate-500">Only current confirmed reports are used for access decisions.</p></div>
+        <span className="rounded-full bg-amber-50 px-2.5 py-1 text-xs font-semibold text-amber-800">{freshnessLabel}</span>
       </div>
       <div className="mt-4 grid grid-cols-2 gap-3">
         {values.map((item) => <div key={item.label} className="rounded-xl bg-slate-50 p-3"><p className="text-xs text-slate-500">{item.label}</p><p className="mt-1 text-sm font-semibold text-slate-800">{item.value}</p></div>)}
       </div>
       <div className="mt-3 rounded-xl bg-slate-50 p-3"><p className="text-xs text-slate-500">Delivery availability</p><p className="mt-1 text-sm font-semibold text-slate-800">{availability?.state ?? "UNKNOWN"}</p><p className="mt-1 text-xs text-slate-500">{availability?.reason ?? "The server could not confirm box availability."}</p></div>
       <p className="mt-4 text-xs leading-5 text-slate-500">
-        {unavailable ? "The device adapter did not return a state." : !state ? "No device state has been received yet; physical state is unknown." : state.source === "MOCK" ? "Mock adapter data only; physical device state has not been verified." : "Reading freshness is not confirmed because a stale-state threshold is not configured."}
+        {unavailable ? "The device state could not be read; physical state is unknown." : !state || state.freshness === "UNKNOWN" ? state?.source === "NOT_CONFIGURED" ? "Real device integration is not configured; no physical state is assumed." : "No current physical state has been confirmed." : state.freshness === "STALE" ? "This report is stale and cannot grant access." : state.source === "MOCK" ? "Current mock state only; physical device state has not been verified." : "Current logical state report received within the configured freshness window."}
       </p>
-      {state?.receivedAt && <p className="mt-1 text-xs text-slate-400">Last received: {formatDate(state.receivedAt, true)}</p>}
+      {state?.freshness === "CURRENT" && <p className="mt-1 text-xs text-slate-400">Current report received: {formatDate(state.receivedAt, true)}</p>}
+      {state?.freshness !== "CURRENT" && <div className="mt-3 rounded-xl border border-amber-100 bg-amber-50/70 p-3"><p className="text-xs font-semibold text-amber-900">Stale last-known snapshot · not used to grant access</p><p className="mt-1 text-xs text-amber-800">{lastKnownText}</p>{lastKnownDeviceState?.receivedAt && <p className="mt-1 text-xs text-amber-700">Last reported: {formatDate(lastKnownDeviceState.receivedAt, true)}</p>}</div>}
     </section>
   );
 }
@@ -204,6 +217,7 @@ function ResidentApp() {
   const [parcels, setParcels] = useState<Parcel[]>([]);
   const [notifications, setNotifications] = useState<WebsiteNotification[]>([]);
   const [deviceState, setDeviceState] = useState<DeviceState | null>(null);
+  const [lastKnownDeviceState, setLastKnownDeviceState] = useState<DeviceState | null>(null);
   const [boxAvailability, setBoxAvailability] = useState<BoxAvailability | null>(null);
   const [mockControlsEnabled, setMockControlsEnabled] = useState(false);
   const [deviceUnavailable, setDeviceUnavailable] = useState(false);
@@ -224,11 +238,13 @@ function ResidentApp() {
     else setError(notificationResult.reason instanceof Error ? notificationResult.reason.message : "Could not load notifications.");
     if (deviceResult.status === "fulfilled") {
       setDeviceState(deviceResult.value.deviceState);
+      setLastKnownDeviceState(deviceResult.value.lastKnownDeviceState);
       setBoxAvailability(deviceResult.value.boxAvailability);
       setMockControlsEnabled(deviceResult.value.mockControlsEnabled);
       setDeviceUnavailable(false);
     } else {
       setDeviceState(null);
+      setLastKnownDeviceState(null);
       setBoxAvailability(null);
       setMockControlsEnabled(false);
       setDeviceUnavailable(true);
@@ -403,6 +419,7 @@ function ResidentApp() {
       setBoxAvailability(result.boxAvailability);
       setMockControlsEnabled(result.simulated);
       setDeviceUnavailable(false);
+      await refreshData();
       setSuccess("Mock box state established as connected, empty, closed, and locked. This is simulated state only.");
     } catch (requestError) {
       setError(requestError instanceof Error ? requestError.message : "Could not initialize the mock box.");
@@ -459,10 +476,10 @@ function ResidentApp() {
           {error && <div className="mb-5"><InlineError>{error}</InlineError></div>}
           {success && <div role="status" className="mb-5 rounded-lg border border-green-200 bg-green-50 px-3.5 py-3 text-sm text-green-800">{success}</div>}
           {loadingData && <div className="mb-4 text-xs text-slate-400">Refreshing your records…</div>}
-          {page === "dashboard" && <Dashboard resident={resident} parcels={parcels} notifications={notifications} deviceState={deviceState} boxAvailability={boxAvailability} deviceUnavailable={deviceUnavailable} mockControlsEnabled={mockControlsEnabled} onInitializeMock={initializeMockBox} onRegister={() => setPage("register")} onOpen={openParcel} onSeeParcels={() => setPage("parcels")} />}
+          {page === "dashboard" && <Dashboard resident={resident} parcels={parcels} notifications={notifications} deviceState={deviceState} lastKnownDeviceState={lastKnownDeviceState} boxAvailability={boxAvailability} deviceUnavailable={deviceUnavailable} mockControlsEnabled={mockControlsEnabled} onInitializeMock={initializeMockBox} onRegister={() => setPage("register")} onOpen={openParcel} onSeeParcels={() => setPage("parcels")} />}
           {page === "parcels" && <ParcelsPage parcels={parcels} onOpen={openParcel} onRegister={() => { setError(""); setSuccess(""); setPage("register"); }} />}
           {page === "register" && <RegisterParcelPage onSubmit={createParcel} onCancel={() => setPage("parcels")} />}
-          {page === "detail" && selectedParcel && <ParcelDetailPage parcel={selectedParcel} deviceState={deviceState} boxAvailability={boxAvailability} deviceUnavailable={deviceUnavailable} onBack={() => setPage("parcels")} onStartCollection={startCollection} onCollectionEvent={collectionEvent} onConfirmCollection={confirmCollection} />}
+          {page === "detail" && selectedParcel && <ParcelDetailPage parcel={selectedParcel} deviceState={deviceState} lastKnownDeviceState={lastKnownDeviceState} boxAvailability={boxAvailability} deviceUnavailable={deviceUnavailable} onBack={() => setPage("parcels")} onStartCollection={startCollection} onCollectionEvent={collectionEvent} onConfirmCollection={confirmCollection} />}
           {page === "detail" && !selectedParcel && <EmptyState title="Parcel details unavailable" message="Return to your parcel list and select a record." action={<Button variant="secondary" onClick={() => setPage("parcels")}>Back to parcels</Button>} />}
           {page === "notifications" && <NotificationsPage notifications={notifications} onMark={markNotification} onMarkAll={markAllNotifications} />}
           {page === "profile" && <ProfilePage resident={resident} onSave={async (input) => {
@@ -486,12 +503,13 @@ function NavButton({ item, selected, onClick }: { item: { id: Page; label: strin
 }
 
 function Dashboard({
-  resident, parcels, notifications, deviceState, boxAvailability, deviceUnavailable, mockControlsEnabled, onInitializeMock, onRegister, onOpen, onSeeParcels,
+  resident, parcels, notifications, deviceState, lastKnownDeviceState, boxAvailability, deviceUnavailable, mockControlsEnabled, onInitializeMock, onRegister, onOpen, onSeeParcels,
 }: {
   resident: Resident;
   parcels: Parcel[];
   notifications: WebsiteNotification[];
   deviceState: DeviceState | null;
+  lastKnownDeviceState: DeviceState | null;
   boxAvailability: BoxAvailability | null;
   deviceUnavailable: boolean;
   mockControlsEnabled: boolean;
@@ -521,7 +539,7 @@ function Dashboard({
           <div className="flex items-center justify-between border-b border-slate-100 px-5 py-4"><div><h3 className="font-bold">Latest parcel activity</h3><p className="mt-1 text-xs text-slate-500">Most recently registered parcels</p></div><button onClick={onSeeParcels} className="text-sm font-semibold text-blue-700 hover:text-blue-900">All parcels →</button></div>
           {recent.length ? <div className="divide-y divide-slate-100">{recent.map((parcel) => <button key={parcel.id} onClick={() => onOpen(parcel)} className="flex w-full items-center justify-between gap-3 px-5 py-4 text-left hover:bg-slate-50"><div className="flex min-w-0 items-center gap-3"><span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-blue-50 text-lg">📦</span><div className="min-w-0"><p className="truncate text-sm font-semibold text-slate-800">{parcel.senderName}</p><p className="mt-0.5 truncate font-mono text-xs text-slate-500">{parcel.trackingNumber} · {formatDate(parcel.createdAt)}</p></div></div><StatusBadge status={parcel.status} /></button>)}</div> : <div className="p-5"><EmptyState title="No parcel activity" message="Your parcel records will appear here after registration." action={<Button variant="secondary" onClick={onRegister}>Register a parcel</Button>} /></div>}
         </section>
-        <div className="space-y-5"><DeviceStatusCard state={deviceState} availability={boxAvailability} unavailable={deviceUnavailable} />
+        <div className="space-y-5"><DeviceStatusCard state={deviceState} lastKnownDeviceState={lastKnownDeviceState} availability={boxAvailability} unavailable={deviceUnavailable} />
           {mockControlsEnabled && <section className="rounded-2xl border border-dashed border-blue-200 bg-blue-50/60 p-4"><p className="text-sm font-bold text-blue-900">Mock device setup</p><p className="mt-1 text-xs leading-5 text-blue-800">Development simulation only. Establishes a confirmed mock state of connected, empty, door closed, and locked. It does not change any parcel status.</p><button onClick={onInitializeMock} className="mt-3 rounded-lg border border-blue-200 bg-white px-3 py-2 text-xs font-semibold text-blue-800 hover:bg-blue-100">Initialize empty mock box</button></section>}
           <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm"><div className="flex items-center justify-between"><div><h3 className="font-bold">Latest notification</h3><p className="mt-1 text-xs text-slate-500">Website notification history</p></div><span className="text-lg">♢</span></div>{latestNotification ? <div className="mt-4 rounded-xl bg-slate-50 p-4"><p className="text-sm font-semibold">{latestNotification.title}</p><p className="mt-1 text-sm leading-5 text-slate-600">{latestNotification.message}</p><p className="mt-2 text-xs text-slate-400">{formatDate(latestNotification.createdAt, true)}</p></div> : <p className="mt-4 rounded-xl bg-slate-50 p-4 text-sm text-slate-500">No website notifications yet.</p>}</section>
         </div>
@@ -570,9 +588,10 @@ function RegisterParcelPage({ onSubmit, onCancel }: { onSubmit: (input: { tracki
   </div>;
 }
 
-function ParcelDetailPage({ parcel, deviceState, boxAvailability, deviceUnavailable, onBack, onStartCollection, onCollectionEvent, onConfirmCollection }: {
+function ParcelDetailPage({ parcel, deviceState, lastKnownDeviceState, boxAvailability, deviceUnavailable, onBack, onStartCollection, onCollectionEvent, onConfirmCollection }: {
   parcel: ParcelDetail;
   deviceState: DeviceState | null;
+  lastKnownDeviceState: DeviceState | null;
   boxAvailability: BoxAvailability | null;
   deviceUnavailable: boolean;
   onBack: () => void;
@@ -582,7 +601,7 @@ function ParcelDetailPage({ parcel, deviceState, boxAvailability, deviceUnavaila
 }) {
   const session: CollectionSessionSummary | null = parcel.collectionSession;
   const sessionIsActive = session?.status === "ACTIVE" && new Date(session.expiresAt).getTime() > Date.now();
-  const collectionCanStart = deviceState?.connectionStatus === "CONNECTED" && deviceState.parcelPresent === true && deviceState.doorState === "CLOSED" && deviceState.lockState === "LOCKED";
+  const collectionCanStart = deviceState?.freshness === "CURRENT" && deviceState.connectionStatus === "CONNECTED" && deviceState.parcelPresent === true && deviceState.doorState === "CLOSED" && deviceState.lockState === "LOCKED";
   return <div className="mx-auto max-w-6xl space-y-5"><button onClick={onBack} className="text-sm font-semibold text-blue-700 hover:text-blue-900">← Back to parcels</button>
     <section className="flex flex-col justify-between gap-4 rounded-2xl border border-slate-200 bg-white p-5 shadow-sm sm:flex-row sm:items-center sm:p-6"><div><p className="text-xs font-semibold uppercase tracking-wide text-slate-400">Tracking number</p><h2 className="mt-1 break-all font-mono text-xl font-bold text-blue-800">{parcel.trackingNumber}</h2><p className="mt-2 text-sm text-slate-500">Registered {formatDate(parcel.createdAt, true)}</p></div><StatusBadge status={parcel.status} /></section>
     <div className="grid gap-5 lg:grid-cols-[1fr_0.8fr]"><section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm"><h3 className="font-bold">Parcel information</h3><div className="mt-4 grid gap-4 sm:grid-cols-2">{[
@@ -602,7 +621,7 @@ function ParcelDetailPage({ parcel, deviceState, boxAvailability, deviceUnavaila
         : <div className="mt-4 space-y-3"><p className="rounded-xl bg-slate-50 p-3 text-sm text-slate-600">{collectionCanStart ? "The parcel is reported present and the door is closed and locked." : boxAvailability?.state === "UNKNOWN" || deviceUnavailable ? "Box state is unknown or unavailable. Collection access is blocked until state is re-established." : "Collection requires the parcel to be detected inside a closed, locked box."}</p><Button onClick={() => onStartCollection(parcel.id)} disabled={!collectionCanStart}>Unlock box for collection</Button></div>}
       {session?.status === "ACTIVE" && !sessionIsActive && <p className="mt-3 text-sm text-amber-800">This collection session has expired. Start a new session when the reported box state is safe.</p>}
     </section>}
-    <DeviceStatusCard state={deviceState} availability={boxAvailability} unavailable={deviceUnavailable} />
+    <DeviceStatusCard state={deviceState} lastKnownDeviceState={lastKnownDeviceState} availability={boxAvailability} unavailable={deviceUnavailable} />
   </div>;
 }
 

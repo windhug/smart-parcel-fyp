@@ -261,7 +261,7 @@ test("Resident parcel routes enforce ownership and authentication", async (conte
   }
 });
 
-test("device-state endpoint returns the mock boundary's unknown state without claiming live hardware", async (context) => {
+test("device-state endpoint returns the unconfigured adapter's unknown state without claiming live hardware", async (context) => {
   const { server, baseUrl } = await startTestServer(createApp());
   const residentIds: string[] = [];
   context.after(async () => { await closeTestServer(server); await cleanResidents(residentIds); });
@@ -271,7 +271,7 @@ test("device-state endpoint returns the mock boundary's unknown state without cl
   const response = await fetch(`${baseUrl}/api/device-state`, { headers: { Cookie: resident.cookie } });
   assert.equal(response.status, 200);
   const body = await response.json() as { deviceState: { source: string; connectionStatus: string; parcelPresent: boolean | null; doorState: string; lockState: string } };
-  assert.equal(body.deviceState.source, "MOCK");
+  assert.equal(body.deviceState.source, "NOT_CONFIGURED");
   assert.equal(body.deviceState.connectionStatus, "UNKNOWN");
   assert.equal(body.deviceState.parcelPresent, null);
   assert.equal(body.deviceState.doorState, "UNKNOWN");

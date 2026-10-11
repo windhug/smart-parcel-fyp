@@ -8,7 +8,7 @@
     "build": "prisma generate && tsc -p tsconfig.json",
     "start": "node dist/server.js",
     "typecheck": "tsc --noEmit -p tsconfig.json",
-    "test": "tsx --test --test-concurrency=1 src/app.test.ts src/phase2.test.ts src/phase3.test.ts src/device/MockDeviceAdapter.test.ts",
+    "test": "tsx --test --test-concurrency=1 src/app.test.ts src/phase2.test.ts src/phase3.test.ts src/phase4.test.ts src/device/MockDeviceAdapter.test.ts",
     "db:generate": "prisma generate",
     "db:migrate": "prisma migrate dev",
     "db:deploy": "prisma migrate deploy",

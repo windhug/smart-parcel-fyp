@@ -6,6 +6,10 @@ import { sendApiError } from "../http/errors.js";
 export const RESIDENT_SESSION_COOKIE = "resident_session";
 export const RESIDENT_SESSION_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 
+export function secureCookiesByDefault(nodeEnvironment: string | undefined): boolean {
+  return nodeEnvironment !== "development" && nodeEnvironment !== "test";
+}
+
 export function hashSessionToken(token: string): string {
   return createHash("sha256").update(token).digest("hex");
 }
