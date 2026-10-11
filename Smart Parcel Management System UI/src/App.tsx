@@ -1,5 +1,6 @@
 import { useState } from 'react'
 import ResidentApp from './phase2/ResidentApp'
+import CourierDeliveryApp from './phase3/CourierDeliveryApp'
 import {
   AreaChart, Area, XAxis, YAxis, CartesianGrid,
   Tooltip, ResponsiveContainer, PieChart, Pie, Cell
@@ -1964,5 +1965,5 @@ function AppLayout({ page, setPage, role, onLogout }: { page: Page; setPage: (p:
 
 // ─── Root ──────────────────────────────────────────────────────────────────────
 export default function App() {
-  return <ResidentApp />
+  return window.location.pathname === '/courier' ? <CourierDeliveryApp /> : <ResidentApp />
 }

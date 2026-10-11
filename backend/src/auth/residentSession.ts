@@ -69,7 +69,7 @@ export function requireResident(
         id: true,
         residentId: true,
         expiresAt: true,
-        resident: { select: { id: true, email: true, fullName: true, createdAt: true } },
+        resident: { select: { id: true, email: true, fullName: true, telegramChatId: true, createdAt: true } },
       },
     });
 

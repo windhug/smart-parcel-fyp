@@ -75,47 +75,48 @@ enum DeviceStateSource {
 }
 
 model Resident {
-  id           String         @id @default(cuid())
-  email        String         @unique
-  passwordHash String
-  fullName     String
-  createdAt    DateTime       @default(now())
-  updatedAt    DateTime       @updatedAt
-  parcels      Parcel[]
-  sessions     AccessSession[]
-  webSessions  ResidentSession[]
-  notifications Notification[]
-  auditLogs    AuditLog[]
+  id             String            @id @default(cuid())
+  email          String            @unique
+  passwordHash   String
+  fullName       String
+  telegramChatId String?
+  createdAt      DateTime          @default(now())
+  updatedAt      DateTime          @updatedAt
+  parcels        Parcel[]
+  sessions       AccessSession[]
+  webSessions    ResidentSession[]
+  notifications  Notification[]
+  auditLogs      AuditLog[]
 }
 
 model Parcel {
-  id                  String                @id @default(cuid())
-  residentId          String
-  trackingNumber      String                @unique
-  senderName          String
-  courierService      String
-  category            String?
-  expectedDeliveryAt  DateTime?
-  comments            String?
-  status              ParcelStatus          @default(PENDING)
-  createdAt           DateTime              @default(now())
-  updatedAt           DateTime              @updatedAt
-  resident            Resident              @relation(fields: [residentId], references: [id], onDelete: Restrict)
-  statusHistory       ParcelStatusHistory[]
-  accessSessions      AccessSession[]
-  notifications       Notification[]
-  auditLogs           AuditLog[]
+  id                 String                @id @default(cuid())
+  residentId         String
+  trackingNumber     String                @unique
+  senderName         String
+  courierService     String
+  category           String?
+  expectedDeliveryAt DateTime?
+  comments           String?
+  status             ParcelStatus          @default(PENDING)
+  createdAt          DateTime              @default(now())
+  updatedAt          DateTime              @updatedAt
+  resident           Resident              @relation(fields: [residentId], references: [id], onDelete: Restrict)
+  statusHistory      ParcelStatusHistory[]
+  accessSessions     AccessSession[]
+  notifications      Notification[]
+  auditLogs          AuditLog[]
 
   @@index([residentId, status])
 }
 
 model ResidentSession {
-  id        String   @id @default(cuid())
-  tokenHash String   @unique
+  id         String   @id @default(cuid())
+  tokenHash  String   @unique
   residentId String
-  createdAt DateTime @default(now())
-  expiresAt DateTime
-  resident  Resident @relation(fields: [residentId], references: [id], onDelete: Cascade)
+  createdAt  DateTime @default(now())
+  expiresAt  DateTime
+  resident   Resident @relation(fields: [residentId], references: [id], onDelete: Cascade)
 
   @@index([residentId, expiresAt])
   @@index([expiresAt])
@@ -133,18 +134,26 @@ model ParcelStatusHistory {
 }
 
 model AccessSession {
-  id            String              @id @default(cuid())
-  parcelId      String
-  residentId    String?
-  type          AccessSessionType
-  status        AccessSessionStatus @default(ACTIVE)
-  createdAt     DateTime            @default(now())
-  expiresAt     DateTime
-  completedAt   DateTime?
-  failureReason String?
-  parcel        Parcel              @relation(fields: [parcelId], references: [id], onDelete: Restrict)
-  resident      Resident?           @relation(fields: [residentId], references: [id], onDelete: SetNull)
-  auditLogs     AuditLog[]
+  id                   String              @id @default(cuid())
+  parcelId             String
+  residentId           String?
+  tokenHash            String?             @unique
+  type                 AccessSessionType
+  status               AccessSessionStatus @default(ACTIVE)
+  createdAt            DateTime            @default(now())
+  expiresAt            DateTime
+  completedAt          DateTime?
+  failureReason        String?
+  doorOpenedAt         DateTime?
+  doorClosedAt         DateTime?
+  parcelDetectedAt     DateTime?
+  parcelRemovedAt      DateTime?
+  lockSucceededAt      DateTime?
+  doorWarningAt        DateTime?
+  awaitingConfirmation Boolean             @default(false)
+  parcel               Parcel              @relation(fields: [parcelId], references: [id], onDelete: Restrict)
+  resident             Resident?           @relation(fields: [residentId], references: [id], onDelete: SetNull)
+  auditLogs            AuditLog[]
 
   @@index([parcelId, status])
   @@index([status, expiresAt])
@@ -152,36 +161,36 @@ model AccessSession {
 }
 
 model Notification {
-  id        String               @id @default(cuid())
+  id         String               @id @default(cuid())
   residentId String
-  parcelId  String?
-  channel   NotificationChannel
-  category  NotificationCategory
-  status    NotificationStatus  @default(PENDING)
-  title     String
-  message   String
-  createdAt DateTime             @default(now())
-  sentAt    DateTime?
-  readAt    DateTime?
-  resident  Resident             @relation(fields: [residentId], references: [id], onDelete: Restrict)
-  parcel    Parcel?              @relation(fields: [parcelId], references: [id], onDelete: SetNull)
+  parcelId   String?
+  channel    NotificationChannel
+  category   NotificationCategory
+  status     NotificationStatus   @default(PENDING)
+  title      String
+  message    String
+  createdAt  DateTime             @default(now())
+  sentAt     DateTime?
+  readAt     DateTime?
+  resident   Resident             @relation(fields: [residentId], references: [id], onDelete: Restrict)
+  parcel     Parcel?              @relation(fields: [parcelId], references: [id], onDelete: SetNull)
 
   @@index([residentId, createdAt])
   @@index([status, channel])
 }
 
 model AuditLog {
-  id                 String    @id @default(cuid())
-  eventType          String
-  actorType          String
-  actorResidentId    String?
-  parcelId           String?
-  accessSessionId    String?
-  details            String?
-  createdAt          DateTime  @default(now())
-  actorResident      Resident? @relation(fields: [actorResidentId], references: [id], onDelete: SetNull)
-  parcel             Parcel?   @relation(fields: [parcelId], references: [id], onDelete: SetNull)
-  accessSession      AccessSession? @relation(fields: [accessSessionId], references: [id], onDelete: SetNull)
+  id              String         @id @default(cuid())
+  eventType       String
+  actorType       String
+  actorResidentId String?
+  parcelId        String?
+  accessSessionId String?
+  details         String?
+  createdAt       DateTime       @default(now())
+  actorResident   Resident?      @relation(fields: [actorResidentId], references: [id], onDelete: SetNull)
+  parcel          Parcel?        @relation(fields: [parcelId], references: [id], onDelete: SetNull)
+  accessSession   AccessSession? @relation(fields: [accessSessionId], references: [id], onDelete: SetNull)
 
   @@index([createdAt])
   @@index([parcelId, createdAt])
@@ -189,15 +198,15 @@ model AuditLog {
 }
 
 model DeviceState {
-  id                 String                 @id @default(cuid())
-  connectionStatus   DeviceConnectionStatus @default(UNKNOWN)
-  parcelPresent      Boolean?
-  doorState          DoorState              @default(UNKNOWN)
-  lockState          LockState              @default(UNKNOWN)
-  buzzerState        BuzzerState            @default(UNKNOWN)
-  source             DeviceStateSource      @default(MOCK)
-  observedAt         DateTime?
-  receivedAt         DateTime               @default(now())
+  id               String                 @id @default(cuid())
+  connectionStatus DeviceConnectionStatus @default(UNKNOWN)
+  parcelPresent    Boolean?
+  doorState        DoorState              @default(UNKNOWN)
+  lockState        LockState              @default(UNKNOWN)
+  buzzerState      BuzzerState            @default(UNKNOWN)
+  source           DeviceStateSource      @default(MOCK)
+  observedAt       DateTime?
+  receivedAt       DateTime               @default(now())
 
   @@index([receivedAt])
 }

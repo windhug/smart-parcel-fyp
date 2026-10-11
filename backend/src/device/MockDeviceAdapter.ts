@@ -39,13 +39,20 @@ export class MockDeviceAdapter implements DeviceAdapter {
   }
 
   setState(state: Partial<DeviceSnapshot>): void {
+    const reportedStateChanged = [
+      "connectionStatus",
+      "parcelPresent",
+      "doorState",
+      "lockState",
+      "buzzerState",
+    ].some((key) => Object.hasOwn(state, key));
     this.state = {
       ...this.state,
       ...state,
       receivedAt: state.receivedAt ? new Date(state.receivedAt) : this.now(),
       observedAt:
         state.observedAt === undefined
-          ? this.state.observedAt
+          ? reportedStateChanged ? this.now() : this.state.observedAt
           : state.observedAt === null
             ? null
             : new Date(state.observedAt),

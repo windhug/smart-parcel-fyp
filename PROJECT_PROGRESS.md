@@ -116,7 +116,7 @@ The user approved Phase 1 and requested its commit and GitHub push. Commit `8d86
 
 ## 2026-10-11 — Phase 2: Persistent Resident workflows
 
-**Result: implemented and verified locally with user approval. No commit or push was made.** Phase 2 connects the Resident web application to the backend and SQLite while leaving delivery/collection transitions, Telegram sending, and physical device integration for later phases.
+**Result: implemented, verified, approved, and committed as `f174aad`.** Phase 2 connects the Resident web application to the backend and SQLite while leaving delivery/collection transitions, Telegram sending, and physical device integration for Phase 3.
 
 ### Backend, authentication, and database
 
@@ -148,28 +148,79 @@ The user approved Phase 1 and requested its commit and GitHub push. Commit `8d86
 - Frontend `pnpm run build`: Vite production build passed.
 - Frontend `pnpm exec tsc --noEmit -p tsconfig.json`: reports only the six already-known `TS2367` comparisons in unchanged legacy Courier deposit code in `Smart Parcel Management System UI/src/App.tsx` around lines 1696–1698. No errors were reported in the new Phase 2 frontend files. The legacy errors remain non-blocking for the Vite build.
 - `git diff --check`: passed; Git printed only the repository's LF-to-CRLF normalization warnings for edited tracked files.
-- Final Git review: `main` and `origin/main` remain at `6823777`; the Phase 2 changes are uncommitted in the working tree. No commit, push, or branch operation was performed.
+- Phase 2 was committed as `f174aad Implement Phase 2 resident authentication and parcel workflows`. At Phase 3 entry, `main` and `origin/main` were synchronized at `f174aad` with a clean working tree.
 
 ### Phase 2 boundaries
 
-- No Phase 3 delivery/collection flow or status transitions were implemented.
-- No Telegram sending, QR scanner hardware, Courier identity proof, real ESP32 transport, or hardware-specific selection was implemented.
+- Phase 2 did not include delivery/collection transitions or Telegram sending. These are now implemented in Phase 3 behind mock/software boundaries where applicable.
+- QR scanner hardware, Courier identity proof, real ESP32 transport, and hardware-specific selections remain unimplemented.
 - Hardware sensor models, GPIO, voltage/current, QR reader, power arrangement, lock driver, and communication protocol remain TBD.
+
+---
+
+## 2026-10-11 — Phase 3: Mocked delivery, collection, and notifications
+
+**Result: implemented and locally verified after explicit user approval. No commit or push was made.** Git remains on `main` at `f174aad`; Phase 3 changes are uncommitted and await user review. The working tree was clean at Phase 3 entry.
+
+### Schema and migration
+
+- Added migration `20261011160000_phase3_mock_workflows`: optional `Resident.telegramChatId`; unique nullable `AccessSession.tokenHash`; delivery/collection door-open, parcel-present/removed, relock, warning, and confirmation fields; plus a SQLite partial unique index that permits at most one `ACTIVE` access session for the single Guardian Box.
+- Added migration `20261011170000_access_session_door_close_tracking` to record door-closed time so the door monitor can stop warning on completed/closed sessions while continuing to monitor an expired/failed session whose door remains open.
+- Both new migrations applied successfully to the ignored local `backend/dev.db`. Tracking number remains globally unique. `ParcelStatus` remains exactly `PENDING`, `VERIFIED`, `READY_FOR_COLLECTION`, and `COLLECTED`.
+- Resident destination association is a single optional profile field; no bot registration or identity-linking flow was invented. Access-session and door-warning timing values are configurable, and example values are documented as development defaults rather than finalized FYP requirements.
+
+### Delivery and device workflows
+
+- Added public `POST /api/courier/verify` for controlled parcel/tracking identifier verification without a Courier account. It rejects unknown/ineligible records, occupied/unavailable/unknown state, overlapping sessions, and delivery while another parcel is awaiting collection. A first valid verification transitions only `PENDING → VERIFIED`; retry preserves `VERIFIED`.
+- Delivery sessions are purpose-specific, expiring, parcel-bound, and capability-protected with a one-time opaque token whose SHA-256 hash is stored. Expired/failed sessions cannot be replayed; a failed or expired `VERIFIED` parcel can retry when the box is confirmed empty, closed, and locked. Session expiry automatically requests relocking when the door is confirmed closed; an open door remains eligible for warning and a safe close/relock event. Completed delivery sessions cannot be reused.
+- Added development-only mock events for door opening, parcel presence, and manual door closing. The backend checks event order and state, requests electronic relocking after door closure, and changes `VERIFIED → READY_FOR_COLLECTION` only after parcel presence, closed door, active session, and relock acknowledgement/readback. Empty deposit, unknown state, expired session, and failed relock do not complete delivery. A known closed door is safely relocked even if the session has expired; the expired session does not complete.
+- Availability is checked separately from parcel status. A collected database row does not override detected physical occupancy. Unknown/unavailable state blocks access. The mock adapter starts unknown after process restart; a development-only Resident control can establish a simulated empty/closed/locked state without changing parcel records.
+- Added a background `DoorOpenMonitor` using configurable timing, issuing mockable `BUZZER_ON`, writing a Resident website warning and internal audit event, and attempting optional backend Telegram alert. Door closing remains manual; there is no motorized closing or real hardware protocol.
+
+### Collection, APIs, notifications, and UI
+
+- Added owner-authenticated `POST /api/parcels/:parcelId/collection`, mock event route, and `POST /api/parcels/:parcelId/collection/confirm`. Another Resident receives `404`. The server requires `READY_FOR_COLLECTION`, confirmed presence, closed/locked state, and no active access session before unlock. Collection must physically remove the parcel, close the door, and relock; the status remains `READY_FOR_COLLECTION` until the authenticated owner confirms. Confirmation rechecks session evidence and an empty/closed/locked device state before `READY_FOR_COLLECTION → COLLECTED`.
+- Added website notifications for delivery verification/completion, collection completion, access failures, and door-open warnings. These are separate from AuditLog. Added injectable `TelegramSender` and backend Bot API sender; optional Telegram sends are recorded sent/failed when a Resident destination is configured. Telegram failure does not undo a completed parcel transition. Profile API/UI can set or clear the optional destination; automated destination verification remains unresolved.
+- Added `/courier` temporary delivery page with controlled identifier input and only current-session parcel information. Door/presence actions are clearly marked simulation. The existing old Courier login/dashboard/profile code remains in source but is not active or routed.
+- Extended the active Resident UI with the four parcel statuses, safe device/box availability, collection start/mock flow/final confirmation, relevant notifications, and optional Telegram destination profile field. The active UI identifies mock values; it does not claim physical hardware telemetry.
+- Added endpoints through separate public Courier and authenticated Resident routers. Resident parcel/collection queries enforce ownership; frontend has no arbitrary parcel status update endpoint. AuditLog records verification, access sessions, state transitions, failures, and door/relock activity.
+
+### Verification performed
+
+- `pnpm exec prisma validate`: passed.
+- `pnpm exec prisma migrate deploy`: both Phase 3 migrations applied; four total migrations applied successfully.
+- `pnpm exec tsc --noEmit -p tsconfig.json` in `backend/`: passed.
+- `pnpm test` in `backend/`: all 21 tests passed serially. Coverage includes health/readiness; Phase 1–2 behavior; delivery unknown/ineligible/occupied rejection; unknown state at start and mid-flow; active-session rejection; hashed session creation; expiry/replay/retry; successful deposit; missing presence; open-door/no-completion; relock failure; Resident collection ownership; no completion while parcel remains present; Resident confirmation and `COLLECTED`; occupied box despite a `COLLECTED` parcel; website notifications; Telegram sender success/failure mocks; optional Telegram profile destination; and door-open buzzer/warning behavior.
+- `pnpm run build` in `Smart Parcel Management System UI/`: Vite production build passed.
+- Frontend `pnpm exec tsc --noEmit -p tsconfig.json`: only the six pre-existing `TS2367` comparisons in unchanged/unreachable legacy Courier code in `src/App.tsx` around lines 1696–1698 remain; no Phase 3 frontend errors were reported.
+- Backend `pnpm run build`: passed after the final schema change.
+- `git diff --check`: passed after removing trailing whitespace from the handoff documentation; Git emitted only its LF-to-CRLF normalization notices for edited tracked files.
+
+### Final safety review follow-up — fail-closed mock-device route policy
+
+- Replaced the previous `NODE_ENV !== "production"` enablement with an explicit policy: mock manipulation routes require `NODE_ENV=development` or `NODE_ENV=test` **and** `ENABLE_MOCK_DEVICE_EVENTS=true`. The selected adapter must still be `MockDeviceAdapter`.
+- Removed the unrestricted `allowMockDeviceEvents` app dependency override. The server now derives the policy from environment configuration; unset, production, staging, unknown environments, and development/test without the flag all disable mock controls.
+- `.env.example` sets `ENABLE_MOCK_DEVICE_EVENTS=false`. Backend README and this handoff document explain the explicit local opt-in and that mock controls are development/test tooling only.
+- Added policy tests for unset, production, staging, unknown, development/test without opt-in, and explicitly enabled development/test cases. Updated the Phase 3 test harness to set and restore explicit test configuration when constructing its app.
+- Prisma validation passed; migration status reports four migrations found and the local database up to date. No schema change was needed for this route-configuration fix.
+- Backend typecheck and build passed; all 23 backend tests passed, including the new environment-policy and route-level fail-closed checks.
+- Vite production build passed. `git diff --check` passed after the documentation update; Git emitted only LF-to-CRLF normalization notices for edited tracked files.
+
+### Known limitations and remaining issues
+
+- Mock device state is in memory and resets to unknown on backend restart. It is not durable physical telemetry. Unknown state fails closed until explicitly re-established in the development mock. Mock manipulation routes are disabled by default and require the explicit development/test environment and opt-in flag described above.
+- Real QR scanner, ESP32 transport, all sensor/lock hardware, and physical feedback remain TBD. Controlled tracking identifier matching is not real-world courier identity verification.
+- Telegram destination setup is an optional Resident field only; the bot account-linking/verification process is unresolved. A missing token or rejected send is recorded as a failed Telegram notification and does not fail parcel state.
+- Session TTL and door-open warning defaults in `.env.example` are development defaults only; final thresholds require prototype/hardware validation.
+- An expired session can use the mock door-close/relock safety path but cannot advance parcel status. If a collection physically removes a parcel but its session expires before completing the relock/confirmation process, Resident recovery may require re-establishing mock/device state; no automatic recovery workflow is claimed.
+- No commit or push was made. User handles all pushes in GitHub Desktop.
 
 ---
 
 ## Remaining work and phases
 
-### Phase 3 — Mocked delivery, collection, and notifications
-
-Wait for the user to request/approve Phase 3 before implementation. Scope includes controlled QR matching, temporary delivery-session lifecycle and safe retry/expiry/replay behavior, single-box availability, mocked device events, parcel-presence/door/relock gates, Resident collection and confirmation, failure recovery, notification history, and backend Telegram delivery.
-
-### Phase 3 — Mocked delivery, collection, and notifications
-
-After separate approval: controlled QR matching, temporary delivery session lifecycle and safe retry/expiry/replay behavior, single-box availability, mock device events, presence/door/relock gates, Resident collection and confirmation, failure recovery, notification history, and backend Telegram delivery.
-
 ### Phase 4 — Hardware integration and evaluation
 
-After hardware validation and separate approval: confirm component choices and protocol, connect hardware through the adapter boundary, record measured thresholds/timeouts, run PRD acceptance scenarios, conduct a modest user assessment, and update the diagrams/report to reflect the actual implementation. Unconfirmed sensor models, GPIO, voltage/current, QR scanner, power arrangement, lock driver, and communication protocol remain TBD.
+Not started. After hardware validation and separate approval: confirm component choices and protocol, connect hardware through the adapter boundary, record measured thresholds/timeouts, run PRD acceptance scenarios, conduct a modest user assessment, and update diagrams/report to reflect the actual implementation. Unconfirmed sensor models, GPIO, voltage/current, QR scanner, power arrangement, lock driver, and communication protocol remain TBD.
 
-**Current next step: Phase 3 planning when requested. Do not start Phase 3 implementation without user approval.**
+**Current next step: Phase 3 review/approval by the user after verification of the fail-closed mock-route fix. Do not commit, push, or start Phase 4 without separate explicit approval.**

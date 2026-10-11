@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState, type FormEvent, type ReactNode } from "react";
-import { api, type DeviceState, type Parcel, type ParcelDetail, type ParcelStatus, type Resident, type WebsiteNotification } from "./api";
+import { api, type BoxAvailability, type CollectionSessionSummary, type DeviceState, type Parcel, type ParcelDetail, type ParcelStatus, type Resident, type WebsiteNotification } from "./api";
 
 type Page = "dashboard" | "parcels" | "register" | "detail" | "notifications" | "profile";
 type AuthMode = "login" | "register";
@@ -126,6 +126,7 @@ function AuthScreen({
               {mode === "login" ? "Create an account" : "Sign in"}
             </button>
           </p>
+          <p className="mt-5 text-center text-xs text-slate-400"><a href="/courier" className="font-semibold text-blue-700 hover:text-blue-900">Open temporary Courier delivery</a></p>
         </section>
       </div>
     </div>
@@ -146,7 +147,7 @@ function EmptyState({ title, message, action }: { title: string; message: string
   return <div className="rounded-2xl border border-dashed border-slate-300 bg-white px-5 py-12 text-center"><div className="mb-3 text-3xl">📭</div><h3 className="font-semibold text-slate-800">{title}</h3><p className="mx-auto mt-1 max-w-md text-sm text-slate-500">{message}</p>{action && <div className="mt-5">{action}</div>}</div>;
 }
 
-function DeviceStatusCard({ state, unavailable }: { state: DeviceState | null; unavailable: boolean }) {
+function DeviceStatusCard({ state, availability, unavailable }: { state: DeviceState | null; availability: BoxAvailability | null; unavailable: boolean }) {
   const unknownLabel = "Unknown / unavailable";
   const values = [
     { label: "Connection", value: state?.connectionStatus ?? unknownLabel },
@@ -163,6 +164,7 @@ function DeviceStatusCard({ state, unavailable }: { state: DeviceState | null; u
       <div className="mt-4 grid grid-cols-2 gap-3">
         {values.map((item) => <div key={item.label} className="rounded-xl bg-slate-50 p-3"><p className="text-xs text-slate-500">{item.label}</p><p className="mt-1 text-sm font-semibold text-slate-800">{item.value}</p></div>)}
       </div>
+      <div className="mt-3 rounded-xl bg-slate-50 p-3"><p className="text-xs text-slate-500">Delivery availability</p><p className="mt-1 text-sm font-semibold text-slate-800">{availability?.state ?? "UNKNOWN"}</p><p className="mt-1 text-xs text-slate-500">{availability?.reason ?? "The server could not confirm box availability."}</p></div>
       <p className="mt-4 text-xs leading-5 text-slate-500">
         {unavailable ? "The device adapter did not return a state." : !state ? "No device state has been received yet; physical state is unknown." : state.source === "MOCK" ? "Mock adapter data only; physical device state has not been verified." : "Reading freshness is not confirmed because a stale-state threshold is not configured."}
       </p>
@@ -202,6 +204,8 @@ function ResidentApp() {
   const [parcels, setParcels] = useState<Parcel[]>([]);
   const [notifications, setNotifications] = useState<WebsiteNotification[]>([]);
   const [deviceState, setDeviceState] = useState<DeviceState | null>(null);
+  const [boxAvailability, setBoxAvailability] = useState<BoxAvailability | null>(null);
+  const [mockControlsEnabled, setMockControlsEnabled] = useState(false);
   const [deviceUnavailable, setDeviceUnavailable] = useState(false);
   const [selectedParcel, setSelectedParcel] = useState<ParcelDetail | null>(null);
   const [loadingData, setLoadingData] = useState(false);
@@ -220,9 +224,13 @@ function ResidentApp() {
     else setError(notificationResult.reason instanceof Error ? notificationResult.reason.message : "Could not load notifications.");
     if (deviceResult.status === "fulfilled") {
       setDeviceState(deviceResult.value.deviceState);
+      setBoxAvailability(deviceResult.value.boxAvailability);
+      setMockControlsEnabled(deviceResult.value.mockControlsEnabled);
       setDeviceUnavailable(false);
     } else {
       setDeviceState(null);
+      setBoxAvailability(null);
+      setMockControlsEnabled(false);
       setDeviceUnavailable(true);
     }
     setLoadingData(false);
@@ -243,6 +251,14 @@ function ResidentApp() {
   useEffect(() => {
     if (resident) void refreshData();
   }, [resident?.id, refreshData]);
+
+  useEffect(() => {
+    if (!resident) return;
+    const interval = window.setInterval(() => {
+      void api.notifications().then((result) => setNotifications(result.notifications)).catch(() => undefined);
+    }, 15_000);
+    return () => window.clearInterval(interval);
+  }, [resident?.id]);
 
   const unreadCount = useMemo(() => notifications.filter((notification) => !notification.readAt).length, [notifications]);
 
@@ -299,7 +315,7 @@ function ResidentApp() {
     setSuccess("");
     try {
       const result = await api.createParcel(input);
-      setSelectedParcel({ ...result.parcel, statusHistory: [] });
+      setSelectedParcel({ ...result.parcel, statusHistory: [], collectionSession: null });
       setPage("detail");
       setSuccess("Expected parcel registered.");
       try {
@@ -329,6 +345,67 @@ function ResidentApp() {
       setNotifications((current) => current.map((notification) => ({ ...notification, readAt: notification.readAt ?? new Date().toISOString() })));
     } catch (requestError) {
       setError(requestError instanceof Error ? requestError.message : "Could not update notifications.");
+    }
+  }
+
+  async function reloadParcel(parcelId: string): Promise<ParcelDetail> {
+    const result = await api.parcel(parcelId);
+    setSelectedParcel(result.parcel);
+    setParcels((current) => current.map((parcel) => parcel.id === result.parcel.id ? { ...parcel, ...result.parcel } : parcel));
+    return result.parcel;
+  }
+
+  async function startCollection(parcelId: string) {
+    setError("");
+    setSuccess("");
+    try {
+      await api.startCollection(parcelId);
+      await reloadParcel(parcelId);
+      await refreshData();
+      setSuccess("Collection session started. Complete the simulated door and parcel-presence steps.");
+    } catch (requestError) {
+      setError(requestError instanceof Error ? requestError.message : "Could not start collection.");
+    }
+  }
+
+  async function collectionEvent(sessionId: string, event: "DOOR_OPEN" | "PARCEL_REMOVED" | "DOOR_CLOSED") {
+    if (!selectedParcel) return;
+    setError("");
+    setSuccess("");
+    try {
+      await api.collectionEvent(sessionId, event);
+      await reloadParcel(selectedParcel.id);
+      await refreshData();
+    } catch (requestError) {
+      setError(requestError instanceof Error ? requestError.message : "Could not update the mock collection flow.");
+    }
+  }
+
+  async function confirmCollection(parcelId: string, sessionId: string) {
+    setError("");
+    setSuccess("");
+    try {
+      await api.confirmCollection(parcelId, sessionId);
+      await reloadParcel(parcelId);
+      await refreshData();
+      setSuccess("Collection confirmed. The parcel status is now COLLECTED.");
+    } catch (requestError) {
+      setError(requestError instanceof Error ? requestError.message : "Could not confirm collection.");
+    }
+  }
+
+  async function initializeMockBox() {
+    setError("");
+    setSuccess("");
+    try {
+      const result = await api.initializeMockBox();
+      setDeviceState(result.deviceState);
+      setBoxAvailability(result.boxAvailability);
+      setMockControlsEnabled(result.simulated);
+      setDeviceUnavailable(false);
+      setSuccess("Mock box state established as connected, empty, closed, and locked. This is simulated state only.");
+    } catch (requestError) {
+      setError(requestError instanceof Error ? requestError.message : "Could not initialize the mock box.");
     }
   }
 
@@ -382,10 +459,10 @@ function ResidentApp() {
           {error && <div className="mb-5"><InlineError>{error}</InlineError></div>}
           {success && <div role="status" className="mb-5 rounded-lg border border-green-200 bg-green-50 px-3.5 py-3 text-sm text-green-800">{success}</div>}
           {loadingData && <div className="mb-4 text-xs text-slate-400">Refreshing your records…</div>}
-          {page === "dashboard" && <Dashboard resident={resident} parcels={parcels} notifications={notifications} deviceState={deviceState} deviceUnavailable={deviceUnavailable} onRegister={() => setPage("register")} onOpen={openParcel} onSeeParcels={() => setPage("parcels")} />}
+          {page === "dashboard" && <Dashboard resident={resident} parcels={parcels} notifications={notifications} deviceState={deviceState} boxAvailability={boxAvailability} deviceUnavailable={deviceUnavailable} mockControlsEnabled={mockControlsEnabled} onInitializeMock={initializeMockBox} onRegister={() => setPage("register")} onOpen={openParcel} onSeeParcels={() => setPage("parcels")} />}
           {page === "parcels" && <ParcelsPage parcels={parcels} onOpen={openParcel} onRegister={() => { setError(""); setSuccess(""); setPage("register"); }} />}
           {page === "register" && <RegisterParcelPage onSubmit={createParcel} onCancel={() => setPage("parcels")} />}
-          {page === "detail" && selectedParcel && <ParcelDetailPage parcel={selectedParcel} deviceState={deviceState} deviceUnavailable={deviceUnavailable} onBack={() => setPage("parcels")} />}
+          {page === "detail" && selectedParcel && <ParcelDetailPage parcel={selectedParcel} deviceState={deviceState} boxAvailability={boxAvailability} deviceUnavailable={deviceUnavailable} onBack={() => setPage("parcels")} onStartCollection={startCollection} onCollectionEvent={collectionEvent} onConfirmCollection={confirmCollection} />}
           {page === "detail" && !selectedParcel && <EmptyState title="Parcel details unavailable" message="Return to your parcel list and select a record." action={<Button variant="secondary" onClick={() => setPage("parcels")}>Back to parcels</Button>} />}
           {page === "notifications" && <NotificationsPage notifications={notifications} onMark={markNotification} onMarkAll={markAllNotifications} />}
           {page === "profile" && <ProfilePage resident={resident} onSave={async (input) => {
@@ -409,13 +486,16 @@ function NavButton({ item, selected, onClick }: { item: { id: Page; label: strin
 }
 
 function Dashboard({
-  resident, parcels, notifications, deviceState, deviceUnavailable, onRegister, onOpen, onSeeParcels,
+  resident, parcels, notifications, deviceState, boxAvailability, deviceUnavailable, mockControlsEnabled, onInitializeMock, onRegister, onOpen, onSeeParcels,
 }: {
   resident: Resident;
   parcels: Parcel[];
   notifications: WebsiteNotification[];
   deviceState: DeviceState | null;
+  boxAvailability: BoxAvailability | null;
   deviceUnavailable: boolean;
+  mockControlsEnabled: boolean;
+  onInitializeMock: () => void;
   onRegister: () => void;
   onOpen: (parcel: Parcel) => void;
   onSeeParcels: () => void;
@@ -441,7 +521,8 @@ function Dashboard({
           <div className="flex items-center justify-between border-b border-slate-100 px-5 py-4"><div><h3 className="font-bold">Latest parcel activity</h3><p className="mt-1 text-xs text-slate-500">Most recently registered parcels</p></div><button onClick={onSeeParcels} className="text-sm font-semibold text-blue-700 hover:text-blue-900">All parcels →</button></div>
           {recent.length ? <div className="divide-y divide-slate-100">{recent.map((parcel) => <button key={parcel.id} onClick={() => onOpen(parcel)} className="flex w-full items-center justify-between gap-3 px-5 py-4 text-left hover:bg-slate-50"><div className="flex min-w-0 items-center gap-3"><span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-blue-50 text-lg">📦</span><div className="min-w-0"><p className="truncate text-sm font-semibold text-slate-800">{parcel.senderName}</p><p className="mt-0.5 truncate font-mono text-xs text-slate-500">{parcel.trackingNumber} · {formatDate(parcel.createdAt)}</p></div></div><StatusBadge status={parcel.status} /></button>)}</div> : <div className="p-5"><EmptyState title="No parcel activity" message="Your parcel records will appear here after registration." action={<Button variant="secondary" onClick={onRegister}>Register a parcel</Button>} /></div>}
         </section>
-        <div className="space-y-5"><DeviceStatusCard state={deviceState} unavailable={deviceUnavailable} />
+        <div className="space-y-5"><DeviceStatusCard state={deviceState} availability={boxAvailability} unavailable={deviceUnavailable} />
+          {mockControlsEnabled && <section className="rounded-2xl border border-dashed border-blue-200 bg-blue-50/60 p-4"><p className="text-sm font-bold text-blue-900">Mock device setup</p><p className="mt-1 text-xs leading-5 text-blue-800">Development simulation only. Establishes a confirmed mock state of connected, empty, door closed, and locked. It does not change any parcel status.</p><button onClick={onInitializeMock} className="mt-3 rounded-lg border border-blue-200 bg-white px-3 py-2 text-xs font-semibold text-blue-800 hover:bg-blue-100">Initialize empty mock box</button></section>}
           <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm"><div className="flex items-center justify-between"><div><h3 className="font-bold">Latest notification</h3><p className="mt-1 text-xs text-slate-500">Website notification history</p></div><span className="text-lg">♢</span></div>{latestNotification ? <div className="mt-4 rounded-xl bg-slate-50 p-4"><p className="text-sm font-semibold">{latestNotification.title}</p><p className="mt-1 text-sm leading-5 text-slate-600">{latestNotification.message}</p><p className="mt-2 text-xs text-slate-400">{formatDate(latestNotification.createdAt, true)}</p></div> : <p className="mt-4 rounded-xl bg-slate-50 p-4 text-sm text-slate-500">No website notifications yet.</p>}</section>
         </div>
       </div>
@@ -489,7 +570,19 @@ function RegisterParcelPage({ onSubmit, onCancel }: { onSubmit: (input: { tracki
   </div>;
 }
 
-function ParcelDetailPage({ parcel, deviceState, deviceUnavailable, onBack }: { parcel: ParcelDetail; deviceState: DeviceState | null; deviceUnavailable: boolean; onBack: () => void }) {
+function ParcelDetailPage({ parcel, deviceState, boxAvailability, deviceUnavailable, onBack, onStartCollection, onCollectionEvent, onConfirmCollection }: {
+  parcel: ParcelDetail;
+  deviceState: DeviceState | null;
+  boxAvailability: BoxAvailability | null;
+  deviceUnavailable: boolean;
+  onBack: () => void;
+  onStartCollection: (parcelId: string) => void;
+  onCollectionEvent: (sessionId: string, event: "DOOR_OPEN" | "PARCEL_REMOVED" | "DOOR_CLOSED") => void;
+  onConfirmCollection: (parcelId: string, sessionId: string) => void;
+}) {
+  const session: CollectionSessionSummary | null = parcel.collectionSession;
+  const sessionIsActive = session?.status === "ACTIVE" && new Date(session.expiresAt).getTime() > Date.now();
+  const collectionCanStart = deviceState?.connectionStatus === "CONNECTED" && deviceState.parcelPresent === true && deviceState.doorState === "CLOSED" && deviceState.lockState === "LOCKED";
   return <div className="mx-auto max-w-6xl space-y-5"><button onClick={onBack} className="text-sm font-semibold text-blue-700 hover:text-blue-900">← Back to parcels</button>
     <section className="flex flex-col justify-between gap-4 rounded-2xl border border-slate-200 bg-white p-5 shadow-sm sm:flex-row sm:items-center sm:p-6"><div><p className="text-xs font-semibold uppercase tracking-wide text-slate-400">Tracking number</p><h2 className="mt-1 break-all font-mono text-xl font-bold text-blue-800">{parcel.trackingNumber}</h2><p className="mt-2 text-sm text-slate-500">Registered {formatDate(parcel.createdAt, true)}</p></div><StatusBadge status={parcel.status} /></section>
     <div className="grid gap-5 lg:grid-cols-[1fr_0.8fr]"><section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm"><h3 className="font-bold">Parcel information</h3><div className="mt-4 grid gap-4 sm:grid-cols-2">{[
@@ -497,7 +590,19 @@ function ParcelDetailPage({ parcel, deviceState, deviceUnavailable, onBack }: { 
     ].map(([label, value]) => <div key={label}><p className="text-xs text-slate-400">{label}</p><p className="mt-1 text-sm font-semibold text-slate-800">{value}</p></div>)}</div>{parcel.comments && <div className="mt-5 border-t border-slate-100 pt-4"><p className="text-xs text-slate-400">Comments</p><p className="mt-1 whitespace-pre-wrap text-sm leading-6 text-slate-700">{parcel.comments}</p></div>}</section>
       <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm"><h3 className="font-bold">Status history</h3><div className="mt-5 space-y-0">{parcel.statusHistory.map((item, index) => <div key={item.id} className="flex gap-3"><div className="flex flex-col items-center"><span className="flex h-7 w-7 items-center justify-center rounded-full bg-blue-600 text-xs font-bold text-white">✓</span>{index < parcel.statusHistory.length - 1 && <span className="my-1 h-9 w-px bg-blue-200" />}</div><div className="min-w-0 pb-5"><p className="text-sm font-semibold">{statusLabels[item.status]}</p><p className="mt-0.5 text-xs text-slate-500">{formatDate(item.changedAt, true)}</p>{item.note && <p className="mt-1 text-xs text-slate-500">{item.note}</p>}</div></div>)}</div></section>
     </div>
-    <DeviceStatusCard state={deviceState} unavailable={deviceUnavailable} />
+    {parcel.status === "READY_FOR_COLLECTION" && <section className="rounded-2xl border border-blue-100 bg-white p-5 shadow-sm sm:p-6">
+      <div><p className="text-sm font-bold text-slate-900">Resident collection</p><p className="mt-1 text-sm text-slate-500">Only the parcel owner can start and confirm collection. Physical state is checked by the server.</p></div>
+      {session?.awaitingConfirmation ? <div className="mt-4 rounded-xl border border-amber-200 bg-amber-50 p-4"><p className="text-sm font-semibold text-amber-900">Parcel removed; door closed and relocked</p><p className="mt-1 text-sm text-amber-800">Confirm collection to record the final parcel status.</p><Button onClick={() => onConfirmCollection(parcel.id, session.id)}>Confirm collection</Button></div>
+        : sessionIsActive ? <div className="mt-4 rounded-xl border border-blue-100 bg-blue-50 p-4"><p className="text-sm font-semibold text-blue-900">Collection session active</p><p className="mt-1 text-xs text-blue-800">Session expires {formatDate(session.expiresAt, true)}. Mock device events below simulate physical sensor states.</p>
+          {session.doorOpenedAt === null && <Button onClick={() => onCollectionEvent(session.id, "DOOR_OPEN")}>Simulate manual door opening</Button>}
+          {session.doorOpenedAt !== null && session.parcelRemovedAt === null && <Button onClick={() => onCollectionEvent(session.id, "PARCEL_REMOVED")}>Simulate parcel removal</Button>}
+          {session.parcelRemovedAt !== null && <Button onClick={() => onCollectionEvent(session.id, "DOOR_CLOSED")}>Simulate manual door closing and relock</Button>}
+          <p className="mt-3 text-xs text-slate-600">These controls are mock events for the academic prototype. The door is manually closed; motorized closing is not implemented.</p>
+        </div>
+        : <div className="mt-4 space-y-3"><p className="rounded-xl bg-slate-50 p-3 text-sm text-slate-600">{collectionCanStart ? "The parcel is reported present and the door is closed and locked." : boxAvailability?.state === "UNKNOWN" || deviceUnavailable ? "Box state is unknown or unavailable. Collection access is blocked until state is re-established." : "Collection requires the parcel to be detected inside a closed, locked box."}</p><Button onClick={() => onStartCollection(parcel.id)} disabled={!collectionCanStart}>Unlock box for collection</Button></div>}
+      {session?.status === "ACTIVE" && !sessionIsActive && <p className="mt-3 text-sm text-amber-800">This collection session has expired. Start a new session when the reported box state is safe.</p>}
+    </section>}
+    <DeviceStatusCard state={deviceState} availability={boxAvailability} unavailable={deviceUnavailable} />
   </div>;
 }
 
@@ -511,28 +616,30 @@ function NotificationsPage({ notifications, onMark, onMarkAll }: { notifications
   </div>;
 }
 
-function ProfilePage({ resident, onSave }: { resident: Resident; onSave: (input: { fullName?: string; email?: string }) => Promise<void> }) {
+function ProfilePage({ resident, onSave }: { resident: Resident; onSave: (input: { fullName?: string; email?: string; telegramChatId?: string | null }) => Promise<void> }) {
   const [fullName, setFullName] = useState(resident.fullName);
   const [email, setEmail] = useState(resident.email);
+  const [telegramChatId, setTelegramChatId] = useState(resident.telegramChatId ?? "");
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
   const [saved, setSaved] = useState(false);
-  useEffect(() => { setFullName(resident.fullName); setEmail(resident.email); }, [resident.fullName, resident.email]);
+  useEffect(() => { setFullName(resident.fullName); setEmail(resident.email); setTelegramChatId(resident.telegramChatId ?? ""); }, [resident.fullName, resident.email, resident.telegramChatId]);
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     setError("");
     setSaved(false);
     setSaving(true);
-    const changes: { fullName?: string; email?: string } = {};
+    const changes: { fullName?: string; email?: string; telegramChatId?: string | null } = {};
     if (fullName.trim() !== resident.fullName) changes.fullName = fullName.trim();
     if (email.trim().toLowerCase() !== resident.email) changes.email = email.trim();
+    if (telegramChatId.trim() !== (resident.telegramChatId ?? "")) changes.telegramChatId = telegramChatId.trim() || null;
     if (Object.keys(changes).length === 0) { setSaving(false); setSaved(true); return; }
     try { await onSave(changes); setSaved(true); }
     catch (saveError) { setError(saveError instanceof Error ? saveError.message : "Could not update profile."); }
     finally { setSaving(false); }
   }
   return <div className="mx-auto max-w-4xl space-y-5"><div><p className="text-sm font-medium text-blue-700">Resident account</p><h2 className="mt-1 text-2xl font-bold">Profile</h2><p className="mt-1 text-sm text-slate-500">Manage your basic account information.</p></div>
-    <form onSubmit={submit} className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm sm:p-7"><div className="mb-6 flex items-center gap-4 border-b border-slate-100 pb-5"><Avatar name={resident.fullName} /><div><p className="font-bold">{resident.fullName}</p><p className="text-sm text-slate-500">Resident account</p></div></div><div className="grid gap-4 sm:grid-cols-2"><Field label="Full name"><input required minLength={2} maxLength={100} value={fullName} onChange={(event) => setFullName(event.target.value)} className={inputClass} /></Field><Field label="Email address"><input required type="email" maxLength={254} value={email} onChange={(event) => setEmail(event.target.value)} className={inputClass} /></Field></div>
+    <form onSubmit={submit} className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm sm:p-7"><div className="mb-6 flex items-center gap-4 border-b border-slate-100 pb-5"><Avatar name={resident.fullName} /><div><p className="font-bold">{resident.fullName}</p><p className="text-sm text-slate-500">Resident account</p></div></div><div className="grid gap-4 sm:grid-cols-2"><Field label="Full name"><input required minLength={2} maxLength={100} value={fullName} onChange={(event) => setFullName(event.target.value)} className={inputClass} /></Field><Field label="Email address"><input required type="email" maxLength={254} value={email} onChange={(event) => setEmail(event.target.value)} className={inputClass} /></Field><Field label="Telegram chat destination (optional)" hint="Enter the destination identifier provided during your bot setup. Linking/verification is not automated in this phase."><input maxLength={128} value={telegramChatId} onChange={(event) => setTelegramChatId(event.target.value)} className={inputClass} placeholder="Telegram chat ID" /></Field></div>
       <div className="mt-5 rounded-xl bg-slate-50 p-4 text-sm leading-5 text-slate-600"><p className="font-semibold text-slate-800">Account security</p><p className="mt-1">Your authenticated session is managed by the server and held in an HttpOnly cookie, marked Secure in production. Password changes are not part of this phase.</p></div>
       {error && <div className="mt-4"><InlineError>{error}</InlineError></div>}{saved && <p role="status" className="mt-4 text-sm text-green-700">Profile saved.</p>}
       <div className="mt-6 flex justify-end"><Button type="submit" disabled={saving}>{saving ? "Saving…" : "Save profile"}</Button></div>

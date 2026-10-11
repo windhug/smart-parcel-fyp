@@ -1,16 +1,15 @@
 # Smart Parcel FYP — Project Handoff
 
-> Continuity note for a new ChatGPT/Codex account. Updated 2026-10-11 from the repository and the completed Phase 2 result. Read this together with `PROJECT_PROGRESS.md`.
+> Continuity note for a new ChatGPT/Codex account. Updated 2026-10-11 from the repository after Phase 3 implementation and verification. Read with `PROJECT_PROGRESS.md`.
 
 ## 1. Project purpose and original FYP scope
 
 **Project title:** IoT-Based Smart Delivery and Secure Storage System
-
 **Project type:** Final Year Project academic prototype
 
 The project investigates residential parcel monitoring, security, and receiving, then designs and develops a functional prototype combining a web-based parcel management platform with an IoT-enabled Parcel Guardian Box. Its original goals are to integrate parcel registration, delivery monitoring, notifications, parcel verification, and secure parcel receiving, then evaluate the prototype through testing and user assessment.
 
-The original report's scope is a resident parcel-receiving workflow at a Guardian Box. It does not require direct integration with courier-company logistics, mass production, or industrial deployment. Preserve these objectives and scope; do not add unrelated product features.
+The original report's scope is a Resident parcel-receiving workflow at a Guardian Box. It does not require direct integration with courier-company logistics, mass production, or industrial deployment. Preserve these objectives and scope; do not add unrelated product features.
 
 ## 2. Source precedence
 
@@ -25,114 +24,127 @@ Older diagrams in the report are design references, not immutable requirements. 
 
 ## 3. Finalized MVP decisions
 
-- Resident uses a responsive web application, authenticates, manages expected parcels, views status/history and notifications, and can initiate/confirm collection.
-- Courier has no account or login in the MVP. A controlled QR/tracking identifier is matched to an eligible internal parcel record to create a temporary, delivery-specific access session. This does not prove the Courier's real-world identity.
-- QR identifiers used for matching must be unique across parcel records, including historical/collected records.
+- Resident uses a responsive website, authenticates, manages expected parcels, views status/history and notifications, and can initiate/confirm collection.
+- Courier has no account or login. A controlled QR/tracking identifier is matched to an eligible internal parcel record to create a temporary delivery-specific access session. This does not prove the Courier's real-world identity.
+- QR identifiers used for matching must be globally unique across parcel records, including historical/collected records.
 - Use only these parcel statuses: `PENDING → VERIFIED → READY_FOR_COLLECTION → COLLECTED`.
 - Parcel sensing detects presence only; it does not measure weight or identify parcel type.
-- The Resident website and backend handle the application workflow. Telegram notifications are sent by the backend.
-- Door closing is manual. After a confirmed closed-door state, electronic relocking is automatic. Motorized automatic door closing is outside the MVP.
-- A single-compartment box blocks a new delivery when occupied or unavailable. `COLLECTED` is a parcel workflow status and does not itself prove that the physical box is empty. Unknown physical state fails safe.
-- Unexpected Parcel is not required for the MVP.
-- Courier-company logistics integration and a native mobile app are outside the MVP.
+- The backend handles application workflows. Telegram notifications are sent by the backend.
+- Door closing is manual. After confirmed closure, electronic relocking is automatic. Motorized automatic door closing is outside the MVP.
+- A single-compartment box blocks new deliveries when a parcel is still waiting for Resident collection, when occupancy is detected, or when relevant state is unavailable/unknown. `COLLECTED` alone does not prove the physical box is empty.
+- Unexpected Parcel is not required for the MVP. Courier logistics integration and a native mobile app are outside scope.
 
 ## 4. Hardware and device decisions that remain TBD
 
-Do not choose or imply a confirmed value for unresolved hardware. Unless a project document records a later confirmation, keep these TBD:
+Do not select or imply a confirmed value for unresolved hardware. Unless a project document records a later confirmation, keep these TBD:
 
 - controller/board and component models, including parcel-presence and door sensors;
 - QR scanner/camera hardware;
 - GPIO assignments;
 - voltages, current ratings, and power arrangement;
-- lock mechanism and lock-driver choice;
+- lock mechanism, lock driver, and physical lock feedback hardware;
 - physical feedback components and enclosure details where not confirmed;
 - ESP32 communication protocol and command transport.
 
-The final PRD and original report may mention proposals or candidates. They are not implementation selections by themselves. The Phase 1 `DeviceAdapter` is a software boundary and its mock implementation does not settle hardware or protocol choices. Door operation remains manual.
+The PRD and report may mention proposals or candidates; they are not implementation selections by themselves. `DeviceAdapter` and `MockDeviceAdapter` do not settle hardware or protocol choices. Door operation remains manual.
 
 ## 5. Current React/Vite prototype
 
 Source directory: `Smart Parcel Management System UI/`
-
 Stack: React 19, TypeScript, Vite 8, Tailwind CSS 4, and Recharts.
 
-The existing frontend was a visual/mock prototype before Phase 2. The active root app now renders `src/phase2/ResidentApp.tsx`, with its API client in `src/phase2/api.ts`; it connects Resident login/registration, dashboard, parcel list/register/detail/history, website notifications, profile, and the device-state readout to the backend. Styling remains based on the existing Tailwind/CSS design. The Vite dev server proxies `/api` to the backend on port 3000.
+The active root app renders `src/phase2/ResidentApp.tsx`, with its API client in `src/phase2/api.ts`. It supports Resident registration/login, dashboard, parcel list/register/detail/history, website notifications, profile, logout, device state, and the Phase 3 owner-authorized collection flow. `src/phase3/CourierDeliveryApp.tsx` is mounted at `/courier` as a minimal unauthenticated temporary delivery interface. It accepts the controlled identifier and shows only the current parcel/session and mock workflow steps. It does not claim to scan with physical QR hardware.
 
-Legacy Courier dashboard/deposit/profile code remains in `src/App.tsx`, but the active app does not route to or render it. It was preserved instead of deleted. The old hard-coded UI and its Estimated Weight field are not in the active Phase 2 flow. The Vite production build passes. A separate UI TypeScript check reports six existing `TS2367` comparisons in that unreachable Courier deposit code around `src/App.tsx` lines 1696–1698; no Phase 2 frontend errors were reported. Device values in the active UI show unknown/unavailable or clearly identify mock/unverified data; freshness is not claimed without a configured threshold.
+The Vite development server proxies `/api` to the backend on port 3000. Existing typography, colors, cards, and responsive layout conventions are retained. Legacy Courier dashboard/deposit/profile source remains in `src/App.tsx`, but is not routed to or rendered; it was preserved rather than broadly deleted. The Estimated Weight field and hard-coded mock values remain outside the active Resident flow.
+
+The Vite production build passes. A separate frontend TypeScript check reports six existing `TS2367` comparisons in the unreachable legacy Courier deposit code in `src/App.tsx` around lines 1696–1698. No Phase 3 UI TypeScript errors were reported. The active device UI labels mock/unverified state and distinguishes unavailable, unknown, occupied, and available states.
 
 ## 6. Approved software stack and secret handling
 
 - **Frontend:** existing React + Vite + TypeScript project.
-- **Backend:** Node.js + Express + TypeScript in `backend/`.
-- **Database:** SQLite.
-- **ORM/data access:** Prisma 7 with `@prisma/adapter-better-sqlite3`.
-- **Resident authentication (Phase 2):** email/password with `bcryptjs` password hashes, 256-bit opaque random session tokens, server-side expiry records that store only SHA-256 token hashes, and an HttpOnly SameSite=Lax cookie. The cookie is Secure in production and expires after seven days. Tokens are never stored in localStorage. This token design does not need a signing secret.
-- **Telegram (later phase):** backend integration; keep bot credentials and other secrets in ignored `.env` files. `backend/.env.example` contains placeholders for `NODE_ENV`, `PORT`, `DATABASE_URL`, `TELEGRAM_BOT_TOKEN`, and `TELEGRAM_CHAT_ID`. Telegram sending is not implemented yet.
-- **QR prototype:** controlled parcel/tracking identifier matched against an eligible internal record; it is not courier identity proof.
-- **Device integration:** use the mockable `DeviceAdapter` boundary. Select no real ESP32 protocol until hardware is validated.
+- **Backend:** Node.js + Express 5 + TypeScript in `backend/`.
+- **Database/ORM:** SQLite + Prisma 7 using `@prisma/adapter-better-sqlite3`.
+- **Resident authentication:** `bcryptjs` password hashes, 256-bit opaque random session tokens, server-side expiry records storing only SHA-256 token hashes, and an HttpOnly SameSite=Lax cookie; Secure in production. Tokens are never stored in localStorage. No signing secret is used for this opaque-token design.
+- **Telegram:** backend Bot API sender behind an injectable `TelegramSender`; bot token is read from ignored `.env`. Residents may save an optional `telegramChatId`. Automated account linking or destination verification is not implemented; the destination setup method remains unresolved. Telegram failure is recorded separately and does not undo a parcel workflow.
+- **Configurable development timing:** `ACCESS_SESSION_TTL_MS`, `DOOR_OPEN_TIMEOUT_MS`, and `DEVICE_MONITOR_INTERVAL_MS`. `.env.example` contains local defaults, not finalized project requirements. Final timeout values remain subject to prototype/hardware validation.
+- **Mock-device manipulation routes:** development/test tooling only and disabled by default. They require `NODE_ENV=development` or `NODE_ENV=test` plus `ENABLE_MOCK_DEVICE_EVENTS=true`, and a `MockDeviceAdapter`. Production, staging, unset, and unknown environments remain disabled. `.env.example` leaves the flag `false`.
+- **QR prototype:** controlled parcel/tracking identifier matched to an eligible internal record; it is not courier identity proof.
+- **Device integration:** use the mockable `DeviceAdapter`. No real ESP32 protocol has been selected.
 
 ## 7. Git and repository state
 
 Repository root: `C:\Users\victo\Project\fyp2`
-
 Branch: `main`
+Baseline: `6de3589 Initial FYP baseline before Codex implementation`
+Phase 1: `8d8683a feat: implement Phase 1 foundation and handoff docs`
+Phase 1 continuity: `6823777 docs: record Phase 1 commit and push status`
+Phase 2: `f174aad Implement Phase 2 resident authentication and parcel workflows`
 
-Baseline commit: `6de3589` — `Initial FYP baseline before Codex implementation`
+At Phase 3 entry, `main` and `origin/main` were both at `f174aad` with a clean working tree. Phase 3 changes are now local and uncommitted; `HEAD` remains `f174aad`. The user handles pushes through GitHub Desktop: never attempt GitHub authentication or `git push`. Do not create local commits unless the user explicitly approves them. Do not reset, rebase, switch branches, or otherwise alter Git history.
 
-Phase 1 commit: `8d8683a` — `feat: implement Phase 1 foundation and handoff docs`
+## 8. Actual backend architecture and data model after Phase 3
 
-Phase 1 continuity commit: `6823777` — `docs: record Phase 1 commit and push status`
+`backend/` is a Node.js/Express 5 TypeScript API. Prisma configuration is in `backend/prisma7.config.ts`; schema is `backend/prisma/schema.prisma`; generated client is under `backend/src/generated/prisma/`. SQLite uses `@prisma/adapter-better-sqlite3`. Migrations are:
 
-At Phase 2 entry, `main` and `origin/main` were both at `6823777` with a clean working tree. Phase 2 changes are currently local and uncommitted. The user handles all pushes through GitHub Desktop: do not attempt GitHub authentication or `git push`. Do not create local commits unless the user explicitly approves them. Do not reset, rebase, switch branches, or otherwise alter Git history.
+- `20261011083426_init`
+- `20261011120000_resident_sessions_and_parcel_category`
+- `20261011160000_phase3_mock_workflows`
+- `20261011170000_access_session_door_close_tracking`
 
-## 8. Actual backend architecture and data model after Phase 2
+All four are applied to the local ignored `backend/dev.db`.
 
-`backend/` is a Node.js/Express 5 TypeScript API. Prisma 7 configuration is in `backend/prisma7.config.ts`; the schema is `backend/prisma/schema.prisma`; the client is generated under `backend/src/generated/prisma/`. The SQLite client uses `@prisma/adapter-better-sqlite3`. The initial migration `20261011083426_init` is followed by `20261011120000_resident_sessions_and_parcel_category`; both are applied to the local ignored `backend/dev.db`.
-
-The app exposes `GET /health` and database-backed `GET /ready`. Resident routes include account registration/login/logout/session, basic profile read/update, parcel list/create/detail, website notification list/read, and authenticated device-state read. `createApp` accepts injected database, clock, cookie policy, and `DeviceAdapter` dependencies. Telegram delivery, later parcel status transitions, physical QR scanning, delivery/collection access workflows, and ESP32 communication are not implemented.
+The app exposes `GET /health` and database-backed `GET /ready`. Resident APIs provide auth/session, profile (including optional Telegram destination), parcel list/create/detail/history, website notification list/read, device-state and box availability, collection start, development-only collection mock events, and final Resident collection confirmation. Public Courier APIs provide controlled-ID verification and temporary-session mock delivery events. `createApp` accepts injected database, clock, cookie policy, device adapter, Telegram sender, access-session TTL, door-open timeout, and mock-event policy.
 
 The Prisma schema contains:
 
-- **Resident:** unique email, password hash field, name, timestamps, and relations.
-- **ResidentSession:** separate browser-authentication session with unique SHA-256 `tokenHash`, Resident relation, creation time, and expiry. Raw cookie tokens are not stored in SQLite.
-- **Parcel:** required Resident foreign key (`onDelete: Restrict`), globally unique `trackingNumber`, sender/courier fields, optional free-text category, expected delivery date/comments, status, timestamps, and Resident/status index. New rows default to `PENDING`.
-- **ParcelStatusHistory:** parcel relation, one of the four parcel statuses, change time, and optional note.
-- **AccessSession:** parcel relation, optional Resident relation, `DELIVERY`/`COLLECTION` type, lifecycle status, creation/expiry/completion times, failure reason, and indexes. The nullable Resident supports accountless delivery; collection ownership checks remain application logic for a later phase.
-- **Notification:** required Resident relation, optional Parcel relation, `WEBSITE`/`TELEGRAM` channel, category/status, message fields, and created/sent/read times. Phase 2 creates a website notification for a registered parcel and supports Resident read-state updates. Telegram delivery is not implemented.
-- **AuditLog:** event and actor types, optional Resident/Parcel/AccessSession relations, details, and time.
-- **DeviceState:** connection status, nullable `parcelPresent`, door/lock/buzzer states, `MOCK`/`DEVICE` source, observed/received times.
+- **Resident:** unique email, password hash, full name, optional `telegramChatId`, timestamps, and relations.
+- **ResidentSession:** browser authentication session with unique SHA-256 `tokenHash`, Resident relation, creation time, and expiry. Raw browser cookie tokens are not stored.
+- **Parcel:** required Resident foreign key (`onDelete: Restrict`), globally unique `trackingNumber`, sender/courier fields, optional category/date/comments, one of the four statuses, timestamps, and Resident/status index.
+- **ParcelStatusHistory:** Parcel relation, one of the four statuses, timestamp, and optional note.
+- **AccessSession:** Parcel relation, optional Resident relation, `DELIVERY`/`COLLECTION`, lifecycle status, creation/expiry/completion/failure fields, unique nullable SHA-256 `tokenHash` for Courier capability sessions, door/presence/relock/warning timestamps, and `awaitingConfirmation`. A SQLite partial unique index enforces at most one `ACTIVE` access session for the single box. Collection authorization is tied to the authenticated Resident owner.
+- **Notification:** Resident relation, optional Parcel relation, `WEBSITE`/`TELEGRAM`, category/status/message/timestamps. Website notification records and internal audit logs are separate. Telegram transport failures do not roll back parcel transitions.
+- **AuditLog:** event and actor types, optional Resident/Parcel/AccessSession relations, details, and time. Raw session tokens and secrets are not logged.
+- **DeviceState:** schema storage for logical connection/presence/door/lock/buzzer values. Phase 3 currently reads the adapter's in-memory snapshot rather than writing durable telemetry rows. The mock adapter resets to unknown on server restart; this is fail-safe.
 
-`ParcelStatus` has exactly `PENDING`, `VERIFIED`, `READY_FOR_COLLECTION`, and `COLLECTED`. Phase 2 only creates `PENDING` and its initial history row; it does not implement status transitions. The database enforces globally unique tracking numbers and Resident ownership relations. API queries enforce authenticated Resident ownership, and there is no parcel hard-delete endpoint.
+`ParcelStatus` remains exactly `PENDING`, `VERIFIED`, `READY_FOR_COLLECTION`, and `COLLECTED`. Server-validated transitions are only `PENDING → VERIFIED → READY_FOR_COLLECTION → COLLECTED`; the frontend cannot set status. `trackingNumber` remains globally unique. No parcel deletion API exists.
 
-Authentication endpoints are `POST /api/auth/register`, `POST /api/auth/login`, `POST /api/auth/logout`, and protected `GET /api/auth/session`. Every other `/api` route passes through Resident-session middleware. Private parcel detail uses both parcel ID and authenticated Resident ID; another Resident receives `404`. API validation and constraint conflicts use JSON errors. Parcel registration transactionally creates the parcel, initial `PENDING` history, website notification, and audit record.
+### Current API and workflow details
 
-`DeviceAdapter` defines logical state snapshots and `UNLOCK`, `RELOCK`, `BUZZER_ON`, and `BUZZER_OFF` commands. `MockDeviceAdapter` begins with unknown/unavailable state and acknowledges commands only when connected; it rejects invalid, duplicate/replayed, and expired commands. This mock has no hardware transport.
+- `POST /api/courier/verify` accepts a controlled tracking identifier without Courier login. It rejects unknown/ineligible records, occupied/unavailable/unknown box state, active sessions, and parcels awaiting collection. A first attempt transitions `PENDING → VERIFIED`; retries keep `VERIFIED`. It returns an opaque, one-time temporary capability token; only its SHA-256 hash is stored.
+- `POST /api/courier/session/events` is mock-only and requires the temporary session token. Simulated door-open, parcel-presence, and manual door-close events are ordered and validated. The backend requests electronic relocking, then transitions `VERIFIED → READY_FOR_COLLECTION` only when presence, closed door, relock acknowledgement/readback, and valid session are confirmed. Session expiry automatically requests relocking when the door is confirmed closed; if it is open, the buzzer monitor remains active and a safe close/relock event is still accepted. Failed/expired attempts do not advance status; a known empty/closed/locked box allows retry.
+- `POST /api/parcels/:parcelId/collection` requires the authenticated owner, `READY_FOR_COLLECTION`, detected presence, closed door, locked state, and no other active session. Mock collection events simulate opening, parcel removal, and manual closure; the backend relocks. The Resident then confirms via `POST /api/parcels/:parcelId/collection/confirm`; the endpoint rechecks owner, session evidence, and confirmed empty/closed/locked state before `READY_FOR_COLLECTION → COLLECTED`.
+- `GET /api/device-state` reports device snapshot and server-computed availability. A `COLLECTED` row does not make the box available if parcel presence remains detected. Unknown or unavailable physical state denies new access.
+- Mock-device initialization and delivery/collection simulation routes are development/test-only tooling, disabled by default, and require both an explicit `development`/`test` environment and `ENABLE_MOCK_DEVICE_EVENTS=true`. Production, staging, unset, and unknown environments disable them. The setup endpoint does not alter parcel status.
+- A background `DoorOpenMonitor` uses configurable timing to issue `BUZZER_ON` and create a website security notification plus optional Telegram alert. No final timeout value has been chosen.
+- Telegram Bot API requests are backend-only through `TelegramBotApiSender`; mock senders are injected in tests. Optional per-Resident destination storage is implemented; bot linking/verification is not.
+- Mock device state is in memory and resets to unknown after process restart. There is no ESP32 transport, real scanner, or hardware selection.
 
 ## 9. Current phases
 
 ### Phase 1 — Software foundation and contract
 
-**Complete, approved, and pushed.** Backend setup, Prisma/SQLite schema and migration, four parcel statuses, ownership relations, access-session structures, mock device boundary, environment example, health/readiness routes, and foundation tests are present in `8d8683a`. The continuity update is `6823777`; the user pushed it through GitHub Desktop.
+**Complete, approved, and pushed.** Backend setup, Prisma/SQLite schema, four parcel statuses, ownership relations, access-session structures, mock device boundary, environment example, health/readiness routes, and foundation tests are in `8d8683a`. The continuity commit is `6823777`.
 
 ### Phase 2 — Persistent Resident workflows
 
-**Implemented and verified; working tree changes are uncommitted.** Phase 2 added Resident registration/login/logout/profile, hashed opaque sessions, protected persistent parcel APIs, initial status history, website notifications/read state, ownership checks, device-state reads through the mock adapter, Vite API proxying, and the active Resident UI connected to SQLite. Only parcel creation in `PENDING` is available; later status transitions and physical workflows remain disabled. See `PROJECT_PROGRESS.md` for checks and detailed files.
+**Complete, approved, and committed in `f174aad`.** Phase 2 added Resident authentication/profile, protected parcel APIs, initial status history, website notifications/read state, ownership checks, device-state reads, Vite proxy, and the active Resident UI.
 
 ### Phase 3 — Mocked delivery, collection, and notifications
 
-After separate approval, implement controlled QR matching, temporary delivery sessions and safe retries/expiry/replay protection, single-box availability, mocked device events, parcel-presence/door/relock gates, Resident collection and confirmation, failure recovery, notification history, and backend Telegram delivery.
+**Implemented and verified locally; uncommitted and awaiting user review/approval.** Controlled-ID delivery, temporary access sessions, retry/expiry/replay protection, physical availability checks, mock event flows, Resident collection/confirmation, door-open buzzer and notification handling, Telegram sender boundary, optional Resident destination, and minimum Courier/Resident UI are implemented. See `PROJECT_PROGRESS.md` for exact verification results and file changes.
 
 ### Phase 4 — Hardware integration and evaluation
 
-After hardware validation and separate approval, select confirmed components and communication protocol, connect the ESP32/peripherals through the adapter boundary, record measured thresholds/timeouts, run PRD acceptance scenarios, conduct a modest user assessment, and update diagrams/report to describe the implemented system.
+**Not started.** After separate approval and hardware validation: select confirmed components/protocol, integrate physical hardware through `DeviceAdapter`, measure/record thresholds, run PRD acceptance scenarios, conduct a modest user assessment, and update diagrams/report to describe the implemented system. All unresolved hardware details remain TBD.
 
-**Current next step: Phase 3 planning after the user requests/approves it. Do not start Phase 3 implementation without approval.**
+**Current next step: user review and approval of the local Phase 3 changes after the fail-closed mock-route fix and verification. Do not start Phase 4, commit, or push without separate explicit approval.**
 
 ## 10. Safe continuation instructions for a new account
 
-1. Start at this repository root. Read `PROJECT_HANDOFF.md`, `PROJECT_PROGRESS.md`, the final PRD, architecture, design, and original FYP report before proposing changes.
-2. Run `git status --short --branch` and `git log --oneline --decorate -n 10`. Phase 1 is committed in `8d8683a`; the user-pushed continuity commit is `6823777`. Inspect the current Phase 2 working diff before continuing.
-3. Follow the source precedence in Section 2. The report's older diagrams and the prototype's mock behavior do not override the final PRD.
-4. Preserve the original FYP scope and all unresolved hardware TBDs. Use mock events and the existing `DeviceAdapter` until hardware decisions are confirmed.
-5. Phase 2 is implemented and verified. Phase 3 has not started; wait for the user's approval before implementing it.
-6. Never attempt GitHub authentication or `git push`; the user handles pushes in GitHub Desktop. Create a local commit only with explicit user approval. Do not reset, rebase, switch branches, or alter history. Keep continuity records factual and update them after approved work.
+1. Start at this repository root. Read `PROJECT_HANDOFF.md`, `PROJECT_PROGRESS.md`, the final PRD, architecture, design, and original report.
+2. Run `git status --short --branch` and `git log --oneline --decorate -n 10`. The committed Phase 2 base is `f174aad`; the current Phase 3 diff is local and uncommitted.
+3. Follow the source precedence in Section 2. The report's older diagrams and prototype mock behavior do not override finalized PRD logic.
+4. Preserve original FYP scope and all hardware TBDs. Use mock events and the existing `DeviceAdapter` until hardware decisions are confirmed.
+5. Phase 3 is awaiting the user's review/approval. Do not start Phase 4 or create a commit before explicit authorization.
+6. Never attempt GitHub authentication or `git push`; the user handles pushes through GitHub Desktop. Create local commits only with explicit approval. Do not reset, rebase, switch branches, or alter history.
+7. Keep continuity records factual and update them after approved work. Distinguish mock software behavior from physical hardware capability.

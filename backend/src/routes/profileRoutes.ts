@@ -32,13 +32,13 @@ export function createProfileRouter(database: PrismaClient): Router {
       return;
     }
 
-    const allowedKeys = new Set(["fullName", "email"]);
+    const allowedKeys = new Set(["fullName", "email", "telegramChatId"]);
     if (Object.keys(body).some((key) => !allowedKeys.has(key))) {
-      sendApiError(response, 400, "UNSUPPORTED_PROFILE_FIELD", "Only name and email can be updated here.");
+      sendApiError(response, 400, "UNSUPPORTED_PROFILE_FIELD", "Only name, email, and Telegram destination can be updated here.");
       return;
     }
 
-    const data: { fullName?: string; email?: string } = {};
+    const data: { fullName?: string; email?: string; telegramChatId?: string | null } = {};
     if (Object.hasOwn(body, "fullName")) {
       const fullName = typeof body.fullName === "string" ? body.fullName.trim() : "";
       if (fullName.length < 2 || fullName.length > 100) {
@@ -55,8 +55,23 @@ export function createProfileRouter(database: PrismaClient): Router {
       }
       data.email = email;
     }
+    if (Object.hasOwn(body, "telegramChatId")) {
+      const destination = body.telegramChatId;
+      if (destination === null || destination === "") {
+        data.telegramChatId = null;
+      } else if (
+        typeof destination !== "string" ||
+        destination.trim().length > 128 ||
+        /[\u0000-\u001f\u007f]/.test(destination)
+      ) {
+        sendApiError(response, 400, "INVALID_TELEGRAM_DESTINATION", "Enter a Telegram chat destination with up to 128 characters.");
+        return;
+      } else {
+        data.telegramChatId = destination.trim();
+      }
+    }
     if (Object.keys(data).length === 0) {
-      sendApiError(response, 400, "NO_PROFILE_FIELDS", "Provide a name or email address to update.");
+        sendApiError(response, 400, "NO_PROFILE_FIELDS", "Provide a name, email address, or Telegram destination to update.");
       return;
     }
 
@@ -66,7 +81,7 @@ export function createProfileRouter(database: PrismaClient): Router {
         const updatedResident = await transaction.resident.update({
           where: { id: residentId },
           data,
-          select: { id: true, email: true, fullName: true, createdAt: true },
+          select: { id: true, email: true, fullName: true, telegramChatId: true, createdAt: true },
         });
         await transaction.auditLog.create({
           data: {

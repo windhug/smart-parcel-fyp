@@ -33,12 +33,14 @@ function publicResident(resident: {
   id: string;
   email: string;
   fullName: string;
+  telegramChatId?: string | null;
   createdAt: Date;
 }) {
   return {
     id: resident.id,
     email: resident.email,
     fullName: resident.fullName,
+    telegramChatId: resident.telegramChatId ?? null,
     createdAt: resident.createdAt,
   };
 }
@@ -75,7 +77,7 @@ export function createAuthRouter(options: AuthRouteOptions): Router {
       const resident = await database.$transaction(async (transaction) => {
         const createdResident = await transaction.resident.create({
           data: { email, fullName, passwordHash },
-          select: { id: true, email: true, fullName: true, createdAt: true },
+          select: { id: true, email: true, fullName: true, telegramChatId: true, createdAt: true },
         });
         await transaction.residentSession.create({
           data: {

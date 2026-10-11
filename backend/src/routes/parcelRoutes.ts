@@ -171,7 +171,14 @@ export function createParcelRouter(database: PrismaClient, now: () => Date): Rou
     const residentId = response.locals.residentId as string;
     const parcel = await database.parcel.findFirst({
       where: { id: request.params.parcelId, residentId },
-      include: { statusHistory: { orderBy: { changedAt: "asc" } } },
+      include: {
+        statusHistory: { orderBy: { changedAt: "asc" } },
+        accessSessions: {
+          where: { type: "COLLECTION", OR: [{ status: "ACTIVE" }, { awaitingConfirmation: true }] },
+          orderBy: { createdAt: "desc" },
+          take: 1,
+        },
+      },
     });
     if (!parcel) {
       sendApiError(response, 404, "PARCEL_NOT_FOUND", "Parcel not found.");
@@ -187,6 +194,17 @@ export function createParcelRouter(database: PrismaClient, now: () => Date): Rou
           changedAt: history.changedAt,
           note: history.note,
         })),
+        collectionSession: parcel.accessSessions[0]
+          ? {
+              id: parcel.accessSessions[0].id,
+              status: parcel.accessSessions[0].status,
+              expiresAt: parcel.accessSessions[0].expiresAt,
+              awaitingConfirmation: parcel.accessSessions[0].awaitingConfirmation,
+              doorOpenedAt: parcel.accessSessions[0].doorOpenedAt,
+              parcelRemovedAt: parcel.accessSessions[0].parcelRemovedAt,
+              lockSucceededAt: parcel.accessSessions[0].lockSucceededAt,
+            }
+          : null,
       },
     });
   });

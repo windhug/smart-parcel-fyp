@@ -8,13 +8,24 @@ if (!Number.isInteger(port) || port < 1 || port > 65_535) {
   throw new Error("PORT must be a valid TCP port number.");
 }
 
-const app = createApp({ deviceAdapter: new MockDeviceAdapter() });
+const app = createApp({
+  deviceAdapter: new MockDeviceAdapter(),
+});
+const monitorIntervalMs = Number(process.env.DEVICE_MONITOR_INTERVAL_MS ?? 1_000);
+if (!Number.isSafeInteger(monitorIntervalMs) || monitorIntervalMs <= 0) {
+  throw new Error("DEVICE_MONITOR_INTERVAL_MS must be a positive integer.");
+}
+const monitorTimer = setInterval(() => {
+  void app.locals.doorOpenMonitor.checkOnce().catch(() => undefined);
+}, monitorIntervalMs);
+monitorTimer.unref();
 const server = app.listen(port, () => {
   console.log(`Smart Parcel API listening on port ${port}`);
 });
 
 async function shutdown(signal: string): Promise<void> {
   console.log(`${signal} received; shutting down.`);
+  clearInterval(monitorTimer);
   server.close(async (error) => {
     if (error) {
       console.error("HTTP server shutdown failed.", error);
