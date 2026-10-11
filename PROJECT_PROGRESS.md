@@ -63,7 +63,7 @@ The review proposed four phases: software foundation/contract; persistent Reside
 
 ## 2026-10-11 — Phase 1: software foundation and contract
 
-**Result: complete and approved by the user. No Phase 1 commit has been created.** Phase 1 did not implement full UI workflows, Resident authentication, Telegram sending, physical QR hardware, or ESP32 communication.
+**Result: complete and approved by the user.** Phase 1 did not implement full UI workflows, Resident authentication, Telegram sending, physical QR hardware, or ESP32 communication.
 
 ### Backend foundation and contracts created
 
@@ -102,11 +102,16 @@ The active mock login no longer presents Resident/Courier login choices; it now 
 
 ### Git state after Phase 1
 
-HEAD remains on `main` at baseline `6de3589`, with `origin/main` at the same commit. Phase 1 changes are uncommitted: `.gitignore` and the UI `src/App.tsx` are modified; `backend/` and these two continuity Markdown files are untracked. No commit or push has been made.
+- Baseline: `6de3589 Initial FYP baseline before Codex implementation`.
+- Phase 1 commit created on `main`: `8d8683a feat: implement Phase 1 foundation and handoff docs` (23 files changed; 3,415 insertions and 26 deletions).
+- The commit includes the backend foundation, UI active-login adjustment, `.gitignore`, backend setup documentation, and these continuity files. Generated Prisma output, dependencies, build output, and local SQLite database are ignored and were not committed.
+- The local `origin/main` tracking ref is at `8d8683a`; its reflog records the Phase 1 push. The Phase 1 commit is therefore present on the remote branch.
+- A follow-up continuity correction was committed locally after the Phase 1 push. At the latest status check, `main` was ahead of `origin/main` by that one documentation commit and the working tree was clean.
+- Push of the continuity correction is pending. Git Credential Manager reported no available GitHub account; the HTTPS credential dialog was canceled during the follow-up push attempt.
 
 ### Phase 1 review
 
-The user approved Phase 1. This continuity-file update records the approved result only; it does not begin Phase 2 or create a commit.
+The user approved Phase 1 and requested its commit and GitHub push. Commit `8d8683a` was created and pushed. A follow-up continuity correction is committed locally but still needs GitHub authentication to push. No Phase 2 work has started.
 
 ---
 

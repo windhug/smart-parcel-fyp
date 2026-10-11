@@ -77,15 +77,17 @@ Repository root: `C:\Users\victo\Project\fyp2`
 
 Branch: `main`
 
-Baseline/HEAD: `6de3589` — `Initial FYP baseline before Codex implementation`
+Baseline commit: `6de3589` — `Initial FYP baseline before Codex implementation`
 
-At the last check, `origin/main` pointed to the same baseline commit. No Phase 1 commit has been created.
+Phase 1 commit: `8d8683a` — `feat: implement Phase 1 foundation and handoff docs`
 
-The Phase 1 implementation remains uncommitted. The observed working tree has modifications to `.gitignore` and `Smart Parcel Management System UI/src/App.tsx`, and untracked `backend/`, `PROJECT_HANDOFF.md`, and `PROJECT_PROGRESS.md`. The continuity documents were already present but untracked before this update. Do not commit, push, reset, rebase, switch branches, or otherwise alter Git history unless the user explicitly asks.
+The Phase 1 commit is on `origin/main` (the local remote-tracking reflog records its push). A follow-up continuity correction is local and not yet pushed. The latest status showed `main` ahead of `origin/main` by one documentation commit, with a clean working tree. Git Credential Manager had no GitHub account available when the follow-up push was attempted. Verify `git status --short --branch` before continuing.
+
+Do not commit, push, reset, rebase, switch branches, or otherwise alter Git history unless the user explicitly asks.
 
 ## 8. Actual Phase 1 backend architecture and data model
 
-`backend/` is a Node.js/Express 5 TypeScript API. Prisma 7 configuration is in `backend/prisma7.config.ts`; the schema is `backend/prisma/schema.prisma`; the client is generated under `backend/src/generated/prisma/`. The SQLite client uses `@prisma/adapter-better-sqlite3`. The initial migration file is `backend/prisma/migrations/20261011083426_init/migration.sql`; it was applied to the local ignored `backend/dev.db` and remains part of the uncommitted Phase 1 worktree.
+`backend/` is a Node.js/Express 5 TypeScript API. Prisma 7 configuration is in `backend/prisma7.config.ts`; the schema is `backend/prisma/schema.prisma`; the client is generated under `backend/src/generated/prisma/`. The SQLite client uses `@prisma/adapter-better-sqlite3`. The initial migration file is `backend/prisma/migrations/20261011083426_init/migration.sql`; it was applied to the local ignored `backend/dev.db` and is included in Phase 1 commit `8d8683a`.
 
 The app currently exposes `GET /health` for process health and `GET /ready` for database readiness. `createApp` accepts injected database-check and `DeviceAdapter` dependencies for tests. No Resident auth, parcel CRUD, business workflow, Telegram delivery, physical QR scanner, or ESP32 communication was implemented in Phase 1.
 
@@ -107,7 +109,7 @@ The Prisma schema contains:
 
 ### Phase 1 — Software foundation and contract
 
-**Complete and approved; uncommitted.** Backend setup, Prisma/SQLite schema and migration, four parcel statuses, Resident ownership relations, access-session structures, mock device boundary, environment example, health/readiness routes, and basic tests are present. See the verified results in `PROJECT_PROGRESS.md`.
+**Complete, approved, and pushed.** Backend setup, Prisma/SQLite schema and migration, four parcel statuses, Resident ownership relations, access-session structures, mock device boundary, environment example, health/readiness routes, and basic tests are present in commit `8d8683a`. A follow-up continuity correction remains local pending authentication. See the verified results in `PROJECT_PROGRESS.md`.
 
 ### Phase 2 — Persistent Resident workflows
 
@@ -126,7 +128,7 @@ After hardware validation and separate approval, select confirmed components and
 ## 10. Safe continuation instructions for a new account
 
 1. Start at this repository root. Read `PROJECT_HANDOFF.md`, `PROJECT_PROGRESS.md`, the final PRD, architecture, design, and original FYP report before proposing changes.
-2. Run `git status --short --branch` and `git log --oneline --decorate -n 10`. Treat the working tree described above as uncommitted Phase 1 work; do not assume it is in the baseline commit.
+2. Run `git status --short --branch` and `git log --oneline --decorate -n 10`. Phase 1 is committed locally as `8d8683a`; verify whether it has been pushed before continuing.
 3. Follow the source precedence in Section 2. The report's older diagrams and the prototype's mock behavior do not override the final PRD.
 4. Preserve the original FYP scope and all unresolved hardware TBDs. Use mock events and the existing `DeviceAdapter` until hardware decisions are confirmed.
 5. The user approved Phase 1 and the next step is Phase 2 planning, not Phase 2 coding. Prepare the plan for review and wait for explicit implementation approval.
