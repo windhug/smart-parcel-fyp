@@ -83,6 +83,7 @@ model Resident {
   updatedAt    DateTime       @updatedAt
   parcels      Parcel[]
   sessions     AccessSession[]
+  webSessions  ResidentSession[]
   notifications Notification[]
   auditLogs    AuditLog[]
 }
@@ -93,6 +94,7 @@ model Parcel {
   trackingNumber      String                @unique
   senderName          String
   courierService      String
+  category            String?
   expectedDeliveryAt  DateTime?
   comments            String?
   status              ParcelStatus          @default(PENDING)
@@ -105,6 +107,18 @@ model Parcel {
   auditLogs           AuditLog[]
 
   @@index([residentId, status])
+}
+
+model ResidentSession {
+  id        String   @id @default(cuid())
+  tokenHash String   @unique
+  residentId String
+  createdAt DateTime @default(now())
+  expiresAt DateTime
+  resident  Resident @relation(fields: [residentId], references: [id], onDelete: Cascade)
+
+  @@index([residentId, expiresAt])
+  @@index([expiresAt])
 }
 
 model ParcelStatusHistory {

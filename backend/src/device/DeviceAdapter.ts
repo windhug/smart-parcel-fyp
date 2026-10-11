@@ -2,8 +2,10 @@ export type DeviceConnectionStatus = "CONNECTED" | "DISCONNECTED" | "UNKNOWN";
 export type DoorState = "OPEN" | "CLOSED" | "UNKNOWN";
 export type LockState = "LOCKED" | "UNLOCKED" | "UNKNOWN";
 export type BuzzerState = "ON" | "OFF" | "UNKNOWN";
+export type DeviceStateSource = "MOCK" | "DEVICE";
 
 export type DeviceSnapshot = {
+  source: DeviceStateSource;
   connectionStatus: DeviceConnectionStatus;
   parcelPresent: boolean | null;
   doorState: DoorState;

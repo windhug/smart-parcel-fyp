@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import ResidentApp from './phase2/ResidentApp'
 import {
   AreaChart, Area, XAxis, YAxis, CartesianGrid,
   Tooltip, ResponsiveContainer, PieChart, Pie, Cell
@@ -1963,16 +1964,5 @@ function AppLayout({ page, setPage, role, onLogout }: { page: Page; setPage: (p:
 
 // ─── Root ──────────────────────────────────────────────────────────────────────
 export default function App() {
-  const [page, setPage] = useState<Page>('login')
-  const [role, setRole] = useState<UserRole>('resident')
-
-  const handleLogin = () => {
-    setRole('resident')
-    setPage('dashboard')
-  }
-
-  const handleLogout = () => setPage('login')
-
-  if (page === 'login') return <LoginPage onLogin={handleLogin} />
-  return <AppLayout page={page} setPage={setPage} role={role} onLogout={handleLogout} />
+  return <ResidentApp />
 }

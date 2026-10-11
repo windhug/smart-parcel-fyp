@@ -18,6 +18,7 @@ export class MockDeviceAdapter implements DeviceAdapter {
   constructor(options: MockDeviceAdapterOptions = {}) {
     this.now = options.now ?? (() => new Date());
     this.state = {
+      source: "MOCK",
       connectionStatus: "UNKNOWN",
       parcelPresent: null,
       doorState: "UNKNOWN",

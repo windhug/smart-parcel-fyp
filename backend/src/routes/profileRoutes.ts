@@ -1,0 +1,92 @@
+import { Router } from "express";
+import type { PrismaClient } from "../generated/prisma/client.js";
+import { isUniqueConstraintError, sendApiError } from "../http/errors.js";
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function normalizeEmail(value: unknown): string | null {
+  if (typeof value !== "string") return null;
+  const email = value.trim().toLowerCase();
+  return email.length <= 254 && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) ? email : null;
+}
+
+export function createProfileRouter(database: PrismaClient): Router {
+  const router = Router();
+
+  router.get("/", async (_request, response) => {
+    const resident = response.locals.resident as {
+      id: string;
+      email: string;
+      fullName: string;
+      createdAt: Date;
+    };
+    response.status(200).json({ resident });
+  });
+
+  router.patch("/", async (request, response) => {
+    const body: unknown = request.body;
+    if (!isRecord(body)) {
+      sendApiError(response, 400, "INVALID_REQUEST", "Provide profile fields to update.");
+      return;
+    }
+
+    const allowedKeys = new Set(["fullName", "email"]);
+    if (Object.keys(body).some((key) => !allowedKeys.has(key))) {
+      sendApiError(response, 400, "UNSUPPORTED_PROFILE_FIELD", "Only name and email can be updated here.");
+      return;
+    }
+
+    const data: { fullName?: string; email?: string } = {};
+    if (Object.hasOwn(body, "fullName")) {
+      const fullName = typeof body.fullName === "string" ? body.fullName.trim() : "";
+      if (fullName.length < 2 || fullName.length > 100) {
+        sendApiError(response, 400, "INVALID_NAME", "Name must be between 2 and 100 characters.");
+        return;
+      }
+      data.fullName = fullName;
+    }
+    if (Object.hasOwn(body, "email")) {
+      const email = normalizeEmail(body.email);
+      if (!email) {
+        sendApiError(response, 400, "INVALID_EMAIL", "Enter a valid email address.");
+        return;
+      }
+      data.email = email;
+    }
+    if (Object.keys(data).length === 0) {
+      sendApiError(response, 400, "NO_PROFILE_FIELDS", "Provide a name or email address to update.");
+      return;
+    }
+
+    const residentId = response.locals.residentId as string;
+    try {
+      const resident = await database.$transaction(async (transaction) => {
+        const updatedResident = await transaction.resident.update({
+          where: { id: residentId },
+          data,
+          select: { id: true, email: true, fullName: true, createdAt: true },
+        });
+        await transaction.auditLog.create({
+          data: {
+            eventType: "RESIDENT_PROFILE_UPDATED",
+            actorType: "RESIDENT",
+            actorResidentId: residentId,
+            details: JSON.stringify({ updatedFields: Object.keys(data) }),
+          },
+        });
+        return updatedResident;
+      });
+      response.status(200).json({ resident });
+    } catch (error) {
+      if (isUniqueConstraintError(error)) {
+        sendApiError(response, 409, "EMAIL_ALREADY_REGISTERED", "An account with this email already exists.");
+        return;
+      }
+      throw error;
+    }
+  });
+
+  return router;
+}
