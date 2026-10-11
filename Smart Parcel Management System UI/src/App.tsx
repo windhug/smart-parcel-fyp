@@ -254,8 +254,7 @@ function Sidebar({ page, setPage, role, onLogout }: {
 }
 
 // ─── Page: Login ──────────────────────────────────────────────────────────────
-function LoginPage({ onLogin }: { onLogin: (role: UserRole) => void }) {
-  const [role, setRole] = useState<UserRole>('resident')
+function LoginPage({ onLogin }: { onLogin: () => void }) {
   return (
     <div className="min-h-screen bg-slate-50 flex">
       <div className="flex-1 flex items-center justify-center p-8 lg:p-16">
@@ -273,25 +272,14 @@ function LoginPage({ onLogin }: { onLogin: (role: UserRole) => void }) {
           <h2 className="text-2xl font-bold text-slate-900 mb-1">Welcome back</h2>
           <p className="text-sm text-slate-500 mb-6">Sign in to your SPDGS account</p>
 
-          <div className="flex gap-1 bg-slate-100 p-1 rounded-lg mb-6">
-            {(['resident', 'courier'] as UserRole[]).map(r => (
-              <button key={r} onClick={() => setRole(r)}
-                className={`flex-1 py-2 text-xs font-semibold rounded-md transition-all cursor-pointer capitalize ${role === r ? 'bg-white text-blue-700 shadow-sm' : 'text-slate-500 hover:text-slate-700'}`}>
-                {r === 'resident' ? '🏠 Resident' : '🚚 Courier'}
-              </button>
-            ))}
-          </div>
-
-          <div className={`mb-5 rounded-lg px-4 py-3 text-xs border ${role === 'resident' ? 'bg-blue-50 border-blue-100 text-blue-800' : 'bg-amber-50 border-amber-100 text-amber-800'}`}>
-            {role === 'resident'
-              ? '🏠 Parcel receivers who register expected parcels, monitor parcel status, and collect parcels from the Parcel Guardian Box.'
-              : '🚚 Delivery personnel who scan parcel QR codes and deposit verified parcels into the Parcel Guardian Box.'}
+          <div className="mb-5 rounded-lg px-4 py-3 text-xs border bg-blue-50 border-blue-100 text-blue-800">
+            🏠 Residents can register expected parcels, monitor parcel status, and collect parcels from the Parcel Guardian Box.
           </div>
 
           <div className="space-y-4">
             <div>
               <label className="block text-sm font-medium text-slate-700 mb-1.5">Email address</label>
-              <input type="email" value={role === 'courier' ? 'courier@example.com' : 'resident@example.com'} readOnly
+              <input type="email" value="resident@example.com" readOnly
                 className="w-full px-4 py-2.5 border border-slate-200 rounded-lg text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500 bg-white" />
             </div>
             <div>
@@ -309,9 +297,9 @@ function LoginPage({ onLogin }: { onLogin: (role: UserRole) => void }) {
             <button className="text-sm text-blue-600 hover:text-blue-700 font-medium cursor-pointer">Forgot password?</button>
           </div>
 
-          <button onClick={() => onLogin(role)}
+          <button onClick={onLogin}
             className="w-full bg-blue-600 hover:bg-blue-700 text-white font-semibold py-3 rounded-lg transition-colors shadow-sm cursor-pointer">
-            Sign In as {role === 'resident' ? 'Resident' : 'Courier'}
+            Sign In as Resident
           </button>
 
           <p className="text-center text-xs text-slate-400 mt-6">
@@ -1813,10 +1801,8 @@ function MobilePage() {
                 <div className="w-12 h-12 bg-blue-600 rounded-2xl flex items-center justify-center shadow-lg mb-3 text-2xl">📬</div>
                 <h1 className="text-xs font-bold text-slate-900 text-center">Smart Parcel Delivery<br />and Guardian System</h1>
               </div>
-              <div className="flex gap-1 bg-slate-100 p-1 rounded-lg mb-4">
-                {['🏠 Resident', '🚚 Courier'].map((r, i) => (
-                  <button key={r} className={`flex-1 py-1.5 text-xs font-semibold rounded-md cursor-pointer ${i === 0 ? 'bg-white text-blue-700 shadow-sm' : 'text-slate-500'}`}>{r}</button>
-                ))}
+              <div className="mb-4 rounded-lg border border-blue-100 bg-blue-50 px-3 py-2 text-xs font-semibold text-blue-800">
+                🏠 Resident sign in
               </div>
               <div className="space-y-3 mb-5">
                 <div>
@@ -1980,9 +1966,9 @@ export default function App() {
   const [page, setPage] = useState<Page>('login')
   const [role, setRole] = useState<UserRole>('resident')
 
-  const handleLogin = (r: UserRole) => {
-    setRole(r)
-    setPage(r === 'courier' ? 'courier-dashboard' : 'dashboard')
+  const handleLogin = () => {
+    setRole('resident')
+    setPage('dashboard')
   }
 
   const handleLogout = () => setPage('login')
