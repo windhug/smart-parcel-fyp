@@ -221,7 +221,7 @@ The user approved Phase 1 and requested its commit and GitHub push. Commit `8d86
 
 ## 2026-10-11 — Phase 4: Hardware readiness, recovery, and evaluation support
 
-**Result: implemented locally and verified; awaiting user review. No commit or push was made.** Phase 4 started from clean `main` at `95fb159`, synchronized with `origin/main`. `HEAD` remains `95fb159`; Phase 4 files are uncommitted. No branch/history operations were performed.
+**Result: implemented, verified, approved, committed, and pushed as `4044603 Implement Phase 4 hardware-readiness and validation support`.** Phase 4 started from clean `main` at `95fb159`, synchronized with `origin/main`. After explicit user approval, Codex created the local commit; the user pushed through GitHub Desktop. At the 2026-10-13 frontend refinement entry, `HEAD`, `main`, and `origin/main` were at `4044603` with a clean working tree.
 
 ### Device boundary and state safety
 
@@ -261,4 +261,135 @@ The user approved Phase 1 and requested its commit and GitHub push. Commit `8d86
 - Physical validation scenarios and user assessment have not been run. A lock/relock failure, stale/unknown physical state, or incomplete physical session may require on-site inspection; the software does not claim the box is empty or automatically complete a parcel workflow after restart.
 - Telegram destination/bot-linking remains manual and optional. For prototype testing, keep `TELEGRAM_BOT_TOKEN` in ignored `.env` and configure a Resident destination that the bot can message. Do not copy secrets into validation notes.
 
-**Current next step: Phase 4 review and approval by the user. Do not commit or push; the user handles pushes through GitHub Desktop.**
+---
+
+## 2026-10-13 — Frontend presentation and UI refinement
+
+**Result: implemented locally and verified; awaiting the user's visual review.** This work started from clean `main` at approved Phase 4 commit `4044603`, synchronized with `origin/main`. This is presentation refinement rather than a new functional phase. Original FYP objectives and MVP scope are unchanged. No commit, push, branch change, reset, or rebase was performed.
+
+### Presentation and source organization
+
+- Replaced the promotional login/registration layout with ordinary application forms: simple system branding, required fields, submit action, and Sign in/Create account switch.
+- Redesigned the active Resident Dashboard, parcel registration/list/detail/history, notifications, Profile, device status, and collection panels using neutral backgrounds, dark text, one restrained blue accent, compact badges, subtle borders, and small radii. Removed active emoji decoration, gradients, oversized cards, promotional copy, and external font imports.
+- Added consistent shared components under `Smart Parcel Management System UI/src/ui/`. Extracted the existing Resident state/API operations into `src/phase2/useResidentApp.ts`; the main Resident component now composes screens. The controller adds frontend busy states, Refresh, periodic record/device reads, and focus refresh so cross-tab changes and backend freshness classification remain visible.
+- Desktop navigation is a compact sidebar. Tablet/mobile navigation is an expandable menu; small screens show parcel cards rather than wide tables. Forms and detail/history/notification layouts adapt to available width without a phone frame.
+- Redesigned `/courier` as a focused identifier/verification/access/delivery/completion interface. It has no account dashboard or profile. It displays only the current identifier and session expiry; capability tokens remain in component memory and Resident private information is not shown.
+- Device presentation retains `CURRENT`, `STALE`, and `UNKNOWN` semantics and shows stale last-known values separately. Development setup controls are collapsed/labeled separately; simulation actions are shown only under the existing backend mock opt-in. No fake network metadata or hardware values are displayed.
+- Preserved the obsolete visual prototype verbatim as `prototype/legacy/App.tsx.txt` with a reference-only README, outside the active TypeScript/Vite tree. Its old Courier accounts/pages, mock charts/data/telemetry, and phone-frame UI are not imported. Replaced `src/App.tsx` with the small active Resident/Courier selector.
+- Updated frontend document metadata to Parcel Guardian and removed the description's obsolete administrator/real-time-monitoring claims. No dependency or new UI framework/icon package was added.
+
+### Functional preservation and verification
+
+- No backend implementation, Prisma schema/migration, environment-secret file, or API-client contract changed. All four parcel status rules, server ownership/authorization checks, temporary access sessions, Telegram service, fail-closed mock policy, and hardware TBDs remain as approved in Phase 4.
+- Manual browser checks passed Resident registration, login, logout, cookie session restoration after reload, parcel registration/list/detail/history, status filtering, website notifications/read state, and actual Profile save.
+- Manual Courier checks passed unknown-identifier rejection, successful verification, ordered mock door/presence/close actions, and `READY_FOR_COLLECTION`. Resident collection passed unlock, ordered mock door/removal/close/relock steps, confirmation, and `COLLECTED`. The full workflow was verified on desktop and repeated at 390px mobile width.
+- The manual collection check caught a presentation eligibility mismatch introduced during redesign. Corrected the frontend to recognize the existing backend `COMPLETED` collection session with `awaitingConfirmation=true`, rather than require an `ACTIVE` session after the physical steps. The confirmation remains gated by current empty/closed/locked state, and the backend still validates the transition. Final desktop and mobile confirmation passed.
+- Browser checks covered account forms, Dashboard, parcel form/list/detail/history, notifications, Profile, Courier identifier/access, and collection access/confirmation at 1440, 1024, 768, and 390px. Mobile menu navigation and table-to-card switching worked. Recorded responsive checks reported no horizontal page overflow; screenshots were saved outside the repository for visual review. These software checks do not prescribe FYP evaluation repetitions.
+- Current unknown state and naturally stale mock reports were visibly shown as blocking access. Stale last-known values remained informational. No real hardware integration or physical validation was claimed.
+- Final frontend `pnpm exec tsc --noEmit -p tsconfig.json`: passed. The installed older formatter removed separators from some inline TypeScript object types; the affected definitions were converted to valid multiline types and rechecked.
+- Final frontend `pnpm --config.verify-deps-before-run=off run build`: passed.
+- Backend `pnpm --config.verify-deps-before-run=off run typecheck`: passed. Complete backend test suite: 31 passed, 0 failed, including Phase 1–4 workflows/recovery/mock policy.
+- `git diff --check`: passed. New files also passed the whitespace check; no unexpected files were found.
+
+### Local review data and remaining boundaries
+
+- Manual testing created one synthetic Resident (`ui-review-1791861782434@example.test`) and two synthetic parcels (`UI-REVIEW-1791861846202`, `UI-MOBILE-1791862608302`) in the ignored local SQLite database. Both reached `COLLECTED` through the normal UI. These are software test fixtures, not assessment participants or fabricated survey results. No test password, session token, or bot secret was written to documentation/source control.
+- Development servers use process-only `NODE_ENV=development` / `ENABLE_MOCK_DEVICE_EVENTS=true` and existing run scripts. No `.env` or secret file was created. Website notifications were verified; live Telegram delivery was not configured, while existing sender success/failure tests passed.
+- Real ESP32 transport/event ingress, QR scanner, sensor/lock hardware, power/electrical choices, physical feedback, and final timing values remain TBD. Physical validation and user assessment remain pending; the Phase 4 templates remain unfilled.
+
+**Current next step: user visual review of the uncommitted frontend presentation refinement. Do not commit or push; the user handles pushes through GitHub Desktop.**
+
+---
+
+## 2026-10-13 — Independent frontend UI/UX review
+
+**Result: targeted improvements and final verification complete; awaiting user review and approval.** Continued from the existing uncommitted frontend redesign on `main` at `4044603`. Read both continuity documents and the approved PRD, architecture, and design before inspection. Reported repository and browser findings before changing files. No earlier phase was restarted and no commit, push, reset, branch change, or history operation was performed.
+
+### Findings and improvements
+
+- Browser inspection confirmed that an unlayered global paragraph reset overrode Tailwind spacing: Profile's `mb-4` paragraph computed to `0px`. Moved generic base styles into Tailwind's base layer. The same paragraph now computes to `16px`; intended spacing also applies to Courier instructions, device notes, and history/notification text.
+- Reproduced loss of search/status filters after opening a parcel and returning to the list. Moved those values into the Resident controller so navigation retains them; logout clears them. Browser verification preserved both a search query and the Collected filter.
+- Added focus and scroll handling on Resident page changes. Escape now closes the mobile navigation and restores focus to the Menu button. Verified focus on the main content after navigation and on Menu after Escape.
+- Tablet tables previously hid the expected delivery date entirely. They now display it below the identifier when the dedicated date column is hidden. Mobile cards use a separate date line and clear absent-date text. Phone inputs use 16px text and at least 44px height; buttons and action links have larger touch targets. Narrow headers/cards/details and notification actions wrap appropriately.
+- Periodic and focus refresh now include the displayed parcel's detail/history/collection session through the existing detail endpoint. Detail reads carry selection and request-order guards. Observed an already-open Resident detail update from Pending to Verified after Courier verification without clicking Refresh.
+- Added a presentation-only expiry hook driven by the backend-provided session deadline. Courier expiry removes the access-granted/deposit instructions and preserves manual safe-close recovery. Resident collection expiry also retains the existing safe-close simulation when closure is unresolved. No new hardware command, endpoint, or parcel transition was introduced. Collection event failures trigger a read because safe relocking may occur even though workflow completion is rejected.
+
+### Final verification results
+
+- Final frontend `pnpm exec tsc --noEmit -p tsconfig.json`: passed. Final `pnpm --config.verify-deps-before-run=off run build`: passed with Vite 8.0.3. No frontend source changed after these final checks.
+- Checked rendered Resident dashboard, parcel list/detail/history, registration form, Profile, and account forms, plus Courier entry/access/rejection screens. Layout samples covered 320, 390, 768, 1024, and 1440px; inspected samples had no horizontal page overflow.
+- Verified expected-date selection using the native calendar picker and persistence through registration. The browser automation's direct date `fill` did not propagate the React change; using the real picker worked without an application code change.
+- Verified unknown Courier identifier rejection with readable inline feedback at 320px. Current, unknown, and stale device displays retained the existing access-blocking semantics.
+- Screenshots are saved outside the repository in the current Codex visualization directory. No screenshot fixture or test secret was added to source control.
+- Courier expiry/retry passed: after an open-door session expired, the interface removed parcel-deposit actions and retained safe close. The backend confirmed relocking while rejecting completion of the expired delivery; the parcel stayed `VERIFIED`. Returning to verification and completing a new ordered door/presence/close attempt produced `READY_FOR_COLLECTION`. The configured session duration was allowed to expire naturally; timing values were not changed.
+- Resident collection passed unlock, manual-door-open simulation, parcel removal, manual close/relock, and final Resident confirmation. `UI-UX-20261013-01` reached `COLLECTED`, the success message appeared, and history showed all four parcel statuses. After the final runtime interruption, the existing completed physical session was retained; a current empty/closed/locked mock report was re-established through Development tools before final confirmation. Physical steps were not repeated or inferred from stale data.
+- Final backend `pnpm --config.verify-deps-before-run=off test`: **31 passed, 0 failed** on an isolated SQLite database. The initial run against the default development database produced 21 passes and 10 failures because the browser fixture was still awaiting collection and correctly blocked other deliveries. The isolated run used a process-only `DATABASE_URL` and the four unchanged committed migration SQL files. Prisma CLI temporary-database creation returned an unspecified schema-engine error for both relative and absolute paths; Node's SQLite module applied the existing SQL to the empty temporary database instead. No source, test, migration, dependency, or `.env` change was needed.
+- Reviewed the accumulated tracked diff and new controller/presentation files. Backend, API clients, schema/migrations, dependency manifests, approved PRD/architecture/design, and Phase 4 validation documents have no diff from `HEAD`. The same API operations and server-authorized status transitions remain in use; temporary Courier tokens remain in component memory. The preserved legacy prototype matches `HEAD` after line-ending normalization.
+- Final `git diff --check` and new-source whitespace checks passed. No changes are staged. `main` and `origin/main` remain at `4044603`; the existing redesign, review fixes, and continuity updates are all uncommitted.
+
+### Local review state
+
+- Reused the existing synthetic Resident. Created `UI-UX-20261013-01` for workflow/refresh/expiry checks (now `COLLECTED`) and `UI-UX-20261013-02` for expected-date/layout checks (still `PENDING`, expected 14 October 2026) in the ignored local database. These are software fixtures, not user-assessment results.
+- The local browser/runtime was interrupted during review. Restarted Vite on 8443 and the existing development mock backend on 3000 with process-only mock opt-in. No `.env` file or stored timing setting was changed. Existing fixtures and completed steps were preserved, and mock state was re-established through the existing development UI when required after restart.
+- No frontend verification task remains pending. Hardware integration, physical validation, live Telegram setup, and user assessment remain outside this work. The database-initialization CLI limitation above did not prevent the final backend test suite from passing.
+
+**No commit or push. The existing redesign and this review's fixes remain uncommitted for user review.**
+
+---
+
+## 2026-10-20 — Targeted usability and independent local setup
+
+**Result: implemented and verified locally; remains uncommitted.** Continued from the existing dirty checkout and preserved all earlier uncommitted work. No commit, push, branch change, reset, or rebase was performed.
+
+### Registration and service feedback
+
+- Read-only requests to `127.0.0.1:3000/health`, `127.0.0.1:3000/ready`, and `127.0.0.1:8443/` were refused because neither local server was running. Source inspection confirmed the registration API already distinguishes duplicate email (`409 EMAIL_ALREADY_REGISTERED`), invalid account details (`400 INVALID_ACCOUNT_DETAILS`), and sanitized unexpected server failure (`500 INTERNAL_ERROR`). The frontend's previous non-JSON response fallback was the unhelpful generic message; the historical browser request could not be replayed with both servers stopped.
+- Added a shared Resident/Courier API request helper that maps connection rejection and Vite's non-JSON proxy 500 to a backend-unavailable message, preserves structured API codes, and gives actionable registration feedback for duplicate email and account validation. Unexpected errors use a safe generic message. Initial session restoration now displays service/session errors while treating `AUTHENTICATION_REQUIRED` as the normal signed-out state.
+- Courier availability failures are labeled as service-unavailable feedback rather than an access-denied result. API error classification checks passed for rejected fetch, proxy-style non-JSON 500, duplicate 409, and internal-detail sanitization.
+- No API route or contract, Resident ownership rule, Courier accountless workflow, four parcel statuses, mock gating, or device safety behavior changed.
+
+### Independent startup and README
+
+- Added `Start-SmartParcel.cmd` at the repository root. It checks package folders, Node.js, pnpm, dependencies, and ports 3000/8443. It stops before launching if a required port is occupied and never terminates a process. It opens visible backend/frontend windows in their package directories, applies development-only mock settings to the backend process, and binds local services to `127.0.0.1`.
+- Added optional backend `HOST` binding support for the local script and changed the Vite development proxy target to `127.0.0.1:3000`. When `HOST` is unset, the previous backend bind behavior remains.
+- Added root `README.md` with Windows setup, exact folder/command locations, verified Node/pnpm configuration and current workstation version difference, official installation sources, safe `.env` guidance, Prisma generation/migrations, the ignored `backend/dev.db` path, Prisma Studio command/config, manual and scripted startup, URLs/health checks, workflow instructions, safe shutdown, troubleshooting, backups, mock/hardware boundary, and deployment readiness/options. No hosting provider was selected and nothing was deployed.
+- Verified Prisma CLI 7.10.0 supports Studio and SQLite. With the explicit `prisma7.config.ts`, schema validation passed and migration status reported four migrations up to date.
+
+### Final checks
+
+- Frontend TypeScript: passed using the local TypeScript 5.9.3 binary; Vite 8.0.3 production build: passed.
+- Backend TypeScript check and build: passed.
+- Backend regression suite: **31 passed, 0 failed**, run with a disposable SQLite database populated from the four committed migration SQL files. The original ignored `backend/dev.db` was not used or changed. Sandbox restrictions first blocked ephemeral localhost test ports; the same test run passed once the required permission was granted.
+- `git diff --check`: passed; only LF-to-CRLF notices were emitted.
+
+No live browser audit was repeated. Real ESP32 integration, physical hardware testing, live Telegram validation, and user assessment remain pending. The entire current refinement, including this follow-up, remains uncommitted and unstaged; do not commit or push until the user approves.
+
+---
+
+## 2026-10-21 — Error feedback clarity (UI-05)
+
+**Implemented at the user's request.** Continued from the existing dirty tree on main at 4044603; preserved prior changes.
+
+- Added frontend `src/ui/deviceFeedback.ts` to explain report failures/staleness and individual collection blockers. Updated CollectionPanel to show specific reasons, including the confirmed ready-parcel/empty-simulator mismatch. Existing unlock and confirmation eligibility conditions remain unchanged.
+- DeviceStatus now labels an empty/closed/locked report as those conditions, with a reminder that delivery also checks parcel and session eligibility. Development tools warn that empty initialization prevents starting collection for a parcel that should be present. No mock recovery endpoint or state transition was added.
+- Shared `src/phase2/apiRequest.ts` adds actions for authentication, parcel lookup, occupied/unavailable state, session and command failures. It retains HTTP status/backend codes and distinct backend safe-close evidence. Internal-error details remain hidden. Network/proxy/malformed responses do not claim the backend is certainly offline or that a write had no effect; write outcomes are explicitly unconfirmed and users are told to check state before repeating. Invalid JSON success responses are rejected.
+- Courier headings use "Request result not confirmed" for transport/internal/invalid-response errors. Resident detail refresh preserves API explanations, and explicit Refresh clears prior banners before reading again. No authentication lifecycle change or reproduction of UI-04 was performed.
+- Added `Smart Parcel Management System UI/checks/feedback.test.ts`: eight isolated checks covering mock mismatch, distinct confirmation blockers, stale evidence, uncertain writes, proxy/invalid response handling, sanitized internal errors, auth/ownership guidance, and preservation of expired-close evidence.
+
+Verification: frontend `pnpm exec tsc --noEmit -p tsconfig.json` passed; frontend `pnpm --config.verify-deps-before-run=off run build` passed. From `backend/`, run `pnpm exec tsx --test "../Smart Parcel Management System UI/checks/feedback.test.ts"` with the existing tsx dependency: **8 passed, 0 failed**. Checks mock fetch and do not access a database or running service. No live browser audit or backend suite was run. Backend/API safety, schema, dev.db and hardware were unchanged. Mock occupied-state recovery remains pending. No commit or push.
+
+---
+
+## 2026-10-24 — Development-only occupied mock recovery (UI-03)
+
+The user requested investigation, implementation, and verification of recovery for a waiting parcel after the mock backend restarts. Source inspection confirmed that `MockDeviceAdapter` state is process-local and becomes unknown on restart, while `initialize-empty-box` previously reported absence unconditionally. The Resident collection gate correctly requires a fresh `parcelPresent=true` report, so the fail-safe was working as intended. Parcel `111` observed on 2026-10-21 remains historical evidence only; the existing development database was not queried or changed during this task.
+
+- Added an authenticated recovery endpoint and Resident development control, available only when development/test mode explicitly enables mock events and the configured adapter is `MockDeviceAdapter`.
+- Recovery requires exactly one global waiting parcel owned by the signed-in Resident, a unique completed delivery session with complete delivery sensor/door/lock evidence, and safe current session/device conditions. Ambiguous states, active or unresolved sessions, conflicting collection evidence, open/unlocked state, and missing delivery evidence are rejected with clear guidance.
+- Recovery changes only the in-memory simulated report to connected/present/closed/locked, with a fresh observation time. It records `MOCK_OCCUPIED_SCENARIO_RESTORED`, marks source as mock and physical occupancy unconfirmed, and does not modify parcel/session status or fabricate evidence.
+- Empty-box initialization now refuses to overwrite a waiting parcel scenario or an unsafe/unresolved state. The frontend clearly differentiates the two simulation actions, identifies the waiting parcel, and disables the conflicting empty initialization control where applicable. API feedback and README restart/recovery/collection guidance were updated.
+- Added targeted backend regression coverage for restart → occupied recovery → normal collection, authorization/environment restrictions, ownership, active-session rejection, ambiguous and interrupted states, evidence requirements, and conflicting collection state.
+
+**Verification actually performed:** Backend suite **37 passed, 0 failed** against a fresh temporary SQLite database built from the committed migrations. Frontend feedback checks **8 passed, 0 failed**. Backend and frontend TypeScript checks passed; backend build passed; frontend production build passed. A local browser walkthrough using synthetic data and the disposable DB completed restart → explicit occupied simulation recovery → unlock/open/remove/close/relock/confirm → `COLLECTED`, with status history visible. `git diff --check` passed apart from line-ending notices. No physical hardware, live Telegram, or physical occupancy was tested. `backend/dev.db` was not accessed.
+
+No commit, push, reset, clean, or branch switch was performed. The pre-existing dirty worktree was preserved. Follow-up work remains for UI-04 authentication state cleanup, UI-02 Change Password evaluation, multi-parcel support (not approved), hardware integration, and real device validation.
