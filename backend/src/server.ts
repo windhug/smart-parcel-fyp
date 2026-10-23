@@ -4,6 +4,7 @@ import { prisma } from "./lib/prisma.js";
 import { failInterruptedAccessSessions } from "./phase3/startupRecovery.js";
 
 const port = Number(process.env.PORT ?? 3000);
+const host = process.env.HOST;
 if (!Number.isInteger(port) || port < 1 || port > 65_535) {
   throw new Error("PORT must be a valid TCP port number.");
 }
@@ -18,9 +19,10 @@ const monitorTimer = setInterval(() => {
   void app.locals.doorOpenMonitor.checkOnce().catch(() => undefined);
 }, monitorIntervalMs);
 monitorTimer.unref();
-const server = app.listen(port, () => {
-  console.log(`Smart Parcel API listening on port ${port}`);
-});
+const onListening = () => {
+  console.log(`Smart Parcel API listening on ${host ? `${host}:` : "port "}${port}`);
+};
+const server = host ? app.listen(port, host, onListening) : app.listen(port, onListening);
 
 async function shutdown(signal: string): Promise<void> {
   console.log(`${signal} received; shutting down.`);

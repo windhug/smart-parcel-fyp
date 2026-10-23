@@ -1,4 +1,4 @@
-import { defineConfig, type HtmlTagDescriptor, type Plugin } from 'vite'
+import { defineConfig, type HtmlTagDescriptor, type ViteDevServer } from 'vite'
 import react from '@vitejs/plugin-react'
 import tailwindcss from '@tailwindcss/vite'
 import path from 'node:path'
@@ -34,7 +34,7 @@ export default defineConfig(({ mode }) => {
       port: parseInt(process.env.PORT || '8443'),
       strictPort: true,
       proxy: {
-        '/api': 'http://localhost:3000',
+        '/api': 'http://127.0.0.1:3000',
       },
       watch: { ignored: ['**/.figma/**'] },
     },
@@ -72,8 +72,23 @@ type FigmaSiteConfiguration = {
   }
 }
 
+type FigmaVitePlugin = {
+  name: string
+  apply?: 'serve'
+  enforce?: 'post'
+  configureServer?: (server: ViteDevServer) => void
+  generateBundle?: (this: { emitFile: (asset: { type: 'asset'; fileName: string; source: string }) => void }) => void
+  transformIndexHtml?: {
+    order?: 'pre' | 'post'
+    handler: (html: string) => { html: string; tags: HtmlTagDescriptor[] }
+  }
+  transform?: (code: string, id: string) => null
+  resolveId?: (id: string) => string | null
+  load?: (id: string) => string | null | Promise<string | null>
+}
+
 /** Applies /.figma/make/site.json to the generated document shell. */
-function figmaSiteConfiguration(config: FigmaSiteConfiguration): Plugin {
+function figmaSiteConfiguration(config: FigmaSiteConfiguration): FigmaVitePlugin {
   function sanitizeHtmlValue(value: string | undefined): string {
     return value?.replace(/[^a-zA-Z0-9_-]/g, '') || ''
   }
@@ -228,7 +243,7 @@ function figmaSiteConfiguration(config: FigmaSiteConfiguration): Plugin {
  * `update` or `full-reload` so a stale overlay can't survive a
  * fixed build.
  */
-function figmaErrorOverlayReplay(): Plugin {
+function figmaErrorOverlayReplay(): FigmaVitePlugin {
   return {
     name: 'figma-error-overlay-replay',
     apply: 'serve',
@@ -270,7 +285,7 @@ function figmaErrorOverlayReplay(): Plugin {
  * mounted component family. React reports a successful refresh while leaving
  * the old tree mounted until the page is reloaded.
  */
-function figmaReactRefreshBoundaryFallback(): Plugin {
+function figmaReactRefreshBoundaryFallback(): FigmaVitePlugin {
   const hadRefreshBoundary = new Map<string, boolean>()
   let sendFullReload: (() => void) | null = null
 
@@ -309,7 +324,7 @@ function figmaReactRefreshBoundaryFallback(): Plugin {
  * builds (`vite build`) skip it entirely so the route doesn't leak
  * into shipped bundles.
  */
-function figmaMakeKitPlugin(options: { storiesGlob: string | string[] }): Plugin {
+function figmaMakeKitPlugin(options: { storiesGlob: string | string[] }): FigmaVitePlugin {
   const storiesGlob = Array.isArray(options.storiesGlob) ? options.storiesGlob : [options.storiesGlob]
   const ROUTE = '/.figma/make/kit.html'
   const VIRTUAL_ID = 'virtual:figma-stories'
