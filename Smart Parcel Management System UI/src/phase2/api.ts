@@ -71,41 +71,7 @@ export type BoxAvailability = {
   reason: string;
 };
 
-export class ApiError extends Error {
-  readonly status: number;
-
-  constructor(message: string, status: number) {
-    super(message);
-    this.name = "ApiError";
-    this.status = status;
-  }
-}
-
-async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
-  const headers = new Headers(init.headers);
-  if (init.body && !headers.has("Content-Type")) {
-    headers.set("Content-Type", "application/json");
-  }
-
-  const response = await fetch(`/api${path}`, {
-    ...init,
-    headers,
-    credentials: "include",
-  });
-  if (response.status === 204) return undefined as T;
-
-  const payload: unknown = await response.json().catch(() => null);
-  if (!response.ok) {
-    const message =
-      typeof payload === "object" && payload !== null && "error" in payload &&
-      typeof payload.error === "object" && payload.error !== null && "message" in payload.error &&
-      typeof payload.error.message === "string"
-        ? payload.error.message
-        : "The request could not be completed.";
-    throw new ApiError(message, response.status);
-  }
-  return payload as T;
-}
+import { requestApi as request } from "./apiRequest";
 
 export const api = {
   register: (input: { fullName: string; email: string; password: string }) =>
@@ -167,4 +133,13 @@ export const api = {
     "/mock-device/initialize-empty-box",
     { method: "POST" },
   ),
+  restoreOccupiedMockScenario: (parcelId: string) => request<{
+    deviceState: DeviceState;
+    boxAvailability: BoxAvailability;
+    parcel: { id: string; trackingNumber: string; status: ParcelStatus };
+    simulated: true;
+  }>("/mock-device/restore-occupied-scenario", {
+    method: "POST",
+    body: JSON.stringify({ parcelId }),
+  }),
 };

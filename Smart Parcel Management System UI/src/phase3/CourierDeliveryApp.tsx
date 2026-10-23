@@ -1,101 +1,363 @@
-import { useState, type FormEvent } from "react";
-import { courierApi, Phase3ApiError, type CourierSession } from "./api";
+import { useState, type FormEvent } from "react"
+import type { DeviceState } from "../phase2/api"
+import {
+  Alert,
+  Brand,
+  Button,
+  Field,
+  StatusBadge,
+  formatDate,
+} from "../ui/common"
+import { courierApi, Phase3ApiError, type CourierSession } from "./api"
+import useSessionExpired from "../ui/useSessionExpired"
 
-type Step = "verify" | "door" | "presence" | "close" | "complete";
+type Step = "verify" | "door" | "presence" | "close" | "complete"
 
 export default function CourierDeliveryApp() {
-  const [trackingNumber, setTrackingNumber] = useState("");
-  const [session, setSession] = useState<CourierSession | null>(null);
-  const [step, setStep] = useState<Step>("verify");
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
-  const [notice, setNotice] = useState("");
+  const [trackingNumber, setTrackingNumber] = useState("")
+  const [session, setSession] = useState<CourierSession | null>(null)
+  const [source, setSource] = useState<DeviceState["source"]>("NOT_CONFIGURED")
+  const [step, setStep] = useState<Step>("verify")
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState("")
+  const [errorCode, setErrorCode] = useState("")
+  const [sessionEnded, setSessionEnded] = useState(false)
+  const [sessionInactive, setSessionInactive] = useState(false)
+  const expired = useSessionExpired(step === "complete" ? undefined : session?.expiresAt)
+  const accessExpired = expired || sessionInactive
+  const responseUnconfirmed = ["BACKEND_UNAVAILABLE", "INVALID_RESPONSE", "INTERNAL_ERROR"].includes(errorCode)
 
   async function verify(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    setBusy(true);
-    setError("");
-    setNotice("");
+    event.preventDefault()
+    if (busy) return
+    setBusy(true)
+    setError("")
+    setErrorCode("")
+    setSessionEnded(false)
+    setSessionInactive(false)
     try {
-      const result = await courierApi.verify(trackingNumber.trim());
-      setSession(result.session);
-      setTrackingNumber(result.delivery.trackingNumber);
-      setStep("door");
-      setNotice("Identifier verified for this parcel. The box has acknowledged the unlock request.");
+      const result = await courierApi.verify(trackingNumber.trim())
+      setSession(result.session)
+      setTrackingNumber(result.delivery.trackingNumber)
+      setSource(result.box.source)
+      setStep("door")
     } catch (requestError) {
-      setError(requestError instanceof Error ? requestError.message : "Could not verify this parcel identifier.");
+      setErrorCode(
+        requestError instanceof Phase3ApiError ? requestError.code : "",
+      )
+      setError(
+        requestError instanceof Error
+          ? requestError.message
+          : "Could not verify this parcel identifier.",
+      )
     } finally {
-      setBusy(false);
+      setBusy(false)
     }
   }
 
-  async function sendEvent(event: "DOOR_OPEN" | "PARCEL_PRESENT" | "DOOR_CLOSED") {
-    if (!session) return;
-    setBusy(true);
-    setError("");
-    setNotice("");
+  async function sendEvent(
+    event: "DOOR_OPEN" | "PARCEL_PRESENT" | "DOOR_CLOSED",
+  ) {
+    if (!session || busy) return
+    if (accessExpired && event !== "DOOR_CLOSED") return
+    setBusy(true)
+    setError("")
+    setErrorCode("")
     try {
-      const result = await courierApi.event(session.accessToken, event);
-      if (event === "DOOR_OPEN") setStep("presence");
-      if (event === "PARCEL_PRESENT") setStep("close");
+      const result = await courierApi.event(session.accessToken, event)
+      if (event === "DOOR_OPEN") setStep("presence")
+      if (event === "PARCEL_PRESENT") setStep("close")
       if (event === "DOOR_CLOSED") {
-        if (result.completed && result.parcelStatus === "READY_FOR_COLLECTION") {
-          setStep("complete");
-          setNotice("Delivery completed. Parcel presence was confirmed and the box relocked.");
-        } else {
-          setError("The system did not confirm a completed delivery.");
-        }
+        if (result.completed && result.parcelStatus === "READY_FOR_COLLECTION")
+          setStep("complete")
+        else setError("Delivery completion was not confirmed.")
       }
     } catch (requestError) {
-      setError(requestError instanceof Error ? requestError.message : "The delivery step could not be completed.");
+      setErrorCode(
+        requestError instanceof Phase3ApiError ? requestError.code : "",
+      )
+      if (requestError instanceof Phase3ApiError && requestError.status === 410)
+        setSessionInactive(true)
+      setError(
+        requestError instanceof Error
+          ? requestError.message
+          : "The delivery step could not be completed.",
+      )
+      if (
+        requestError instanceof Phase3ApiError &&
+        event === "DOOR_CLOSED" &&
+        (requestError.status === 410 ||
+          requestError.code === "DEPOSIT_NOT_CONFIRMED" ||
+          requestError.code === "RELOCK_FAILED")
+      )
+        setSessionEnded(true)
     } finally {
-      setBusy(false);
+      setBusy(false)
     }
   }
 
   function reset() {
-    setSession(null);
-    setStep("verify");
-    setTrackingNumber("");
-    setError("");
-    setNotice("");
+    setSession(null)
+    setStep("verify")
+    setTrackingNumber("")
+    setError("")
+    setErrorCode("")
+    setSessionEnded(false)
+    setSessionInactive(false)
   }
+  const stage = step === "verify" ? (busy ? 1 : 0) : step === "complete" ? 3 : 2
+  const deliveryStep =
+    step === "door" ? 0 : step === "presence" ? 1 : step === "close" ? 2 : 3
+  const stages = ["Identifier", "Verify", "Delivery", "Complete"]
+  const actions = {
+    door: {
+      title: "Open the box door",
+      detail: "Access has been granted for this parcel.",
+      event: "DOOR_OPEN" as const,
+      button: "Simulate manual door opening",
+    },
+    presence: {
+      title: "Deposit the parcel",
+      detail: "Place the parcel inside the box. Presence must be confirmed.",
+      event: "PARCEL_PRESENT" as const,
+      button: "Simulate parcel presence",
+    },
+    close: {
+      title: "Close the box door",
+      detail: "Close the door manually. The system then requests relocking.",
+      event: "DOOR_CLOSED" as const,
+      button: "Simulate manual door closing",
+    },
+  }
+  const action =
+    step === "door" || step === "presence" || step === "close"
+      ? actions[step]
+      : null
 
   return (
-    <main className="min-h-screen bg-slate-50 px-4 py-10 text-slate-900 sm:px-6">
-      <div className="mx-auto max-w-xl">
-        <header className="mb-6 flex items-center gap-3">
-          <div className="flex h-11 w-11 items-center justify-center rounded-2xl bg-blue-600 text-2xl text-white">📦</div>
-          <div><p className="font-bold">Parcel Guardian</p><p className="text-xs text-slate-500">Temporary delivery</p></div>
+    <main className="courier-page">
+      <div className="courier-wrap">
+        <header className="courier-header">
+          <Brand caption="Temporary delivery" />
+          {step === "verify" && (
+            <a href="/" className="text-link">
+              Resident sign in
+            </a>
+          )}
         </header>
-        <section className="rounded-3xl border border-slate-200 bg-white p-5 shadow-sm sm:p-8">
-          <p className="text-sm font-semibold text-blue-700">Courier delivery</p>
-          <h1 className="mt-1 text-2xl font-bold">Verify parcel access</h1>
-          <p className="mt-2 text-sm leading-6 text-slate-600">No Courier account is required. Enter the controlled parcel identifier to request one temporary delivery session.</p>
-          <p className="mt-3 rounded-xl border border-slate-200 bg-slate-50 p-3 text-xs leading-5 text-slate-600">Prototype note: identifier matching confirms an eligible parcel record. It does not verify a Courier’s real-world identity. QR scanner hardware remains TBD; device actions on this screen are clearly marked simulations.</p>
-
-          {step === "verify" && <form onSubmit={verify} className="mt-6 space-y-4">
-            <label className="block"><span className="mb-1.5 block text-sm font-medium">Parcel / tracking identifier</span><input autoFocus required maxLength={128} value={trackingNumber} onChange={(event) => setTrackingNumber(event.target.value)} className="w-full rounded-lg border border-slate-200 px-3.5 py-3 font-mono text-sm outline-none focus:border-blue-400 focus:ring-4 focus:ring-blue-100" placeholder="Enter controlled identifier" /></label>
-            {error && <p role="alert" className="rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">{error}</p>}
-            <button disabled={busy} className="w-full rounded-lg bg-blue-600 px-4 py-3 text-sm font-semibold text-white hover:bg-blue-700 disabled:opacity-50">{busy ? "Verifying…" : "Verify and request access"}</button>
-          </form>}
-
-          {step !== "verify" && <div className="mt-6 space-y-4">
-            <div className="rounded-xl border border-blue-100 bg-blue-50 p-4"><p className="text-xs font-semibold uppercase tracking-wide text-blue-700">Current parcel</p><p className="mt-1 break-all font-mono text-sm font-bold text-blue-900">{trackingNumber}</p><p className="mt-2 text-xs text-blue-800">Temporary session expires: {new Date(session?.expiresAt ?? "").toLocaleString()}</p></div>
-            {notice && <p role="status" className="rounded-lg border border-green-200 bg-green-50 px-4 py-3 text-sm text-green-800">{notice}</p>}
-            {error && <p role="alert" className="rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">{error}</p>}
-            {step === "door" && <Action onClick={() => void sendEvent("DOOR_OPEN")} busy={busy} title="Simulate manual door opening" detail="Represents a confirmed open-door sensor event." />}
-            {step === "presence" && <Action onClick={() => void sendEvent("PARCEL_PRESENT")} busy={busy} title="Simulate parcel presence" detail="Represents presence detection only; no parcel type or weight is measured." />}
-            {step === "close" && <Action onClick={() => void sendEvent("DOOR_CLOSED")} busy={busy} title="Simulate manual door closing" detail="The system then issues an electronic relock command." />}
-            {step === "complete" && <div className="rounded-xl border border-green-200 bg-green-50 p-4 text-sm text-green-800"><p className="font-bold">Delivery ready for collection</p><p className="mt-1">The server confirmed parcel presence, a closed door, and a successful relock.</p></div>}
-            <button onClick={reset} disabled={busy} className="w-full rounded-lg border border-slate-200 px-4 py-2.5 text-sm font-semibold text-slate-600 hover:bg-slate-50 disabled:opacity-50">{step === "complete" ? "Finish" : "Cancel this delivery screen"}</button>
-          </div>}
+        <div className="courier-progress" aria-label="Delivery progress">
+          {stages.map((label, index) => (
+            <div
+              key={label}
+              className={`courier-stage ${
+                index < stage ? "is-done" : index === stage ? "is-active" : ""
+              }`}
+              aria-current={index === stage ? "step" : undefined}
+            >
+              <span>0{index + 1}</span>
+              {label}
+            </div>
+          ))}
+        </div>
+        <section className="panel courier-card">
+          <h1>
+            {step === "complete" ? "Delivery complete" : "Courier delivery"}
+          </h1>
+          {step === "verify" ? (
+            <>
+              <p className="mt-2 text-[13px] text-muted">
+                Enter the parcel identifier to request temporary delivery
+                access.
+              </p>
+              <form className="mt-6 grid gap-5" onSubmit={verify}>
+                <Field label="Parcel identifier">
+                  <input
+                    className="field-input mono"
+                    autoFocus
+                    required
+                    maxLength={128}
+                    autoComplete="off"
+                    autoCapitalize="none"
+                    spellCheck={false}
+                    value={trackingNumber}
+                    onChange={(event) => setTrackingNumber(event.target.value)}
+                    placeholder="Tracking number"
+                  />
+                </Field>
+                {error && (
+                  <Alert
+                    kind="error"
+                    title={
+                      responseUnconfirmed
+                        ? "Request result not confirmed"
+                        : "Access denied"
+                    }
+                  >
+                    {error}
+                  </Alert>
+                )}
+                <Button type="submit" disabled={busy}>
+                  {busy ? "Verifying…" : "Verify and request access"}
+                </Button>
+              </form>
+            </>
+          ) : (
+            <>
+              <div className="session-details">
+                <p className="text-muted">Parcel identifier</p>
+                <p className="mono font-semibold">{trackingNumber}</p>
+                {step !== "complete" && (
+                  <p className="text-muted">
+                    Access expires{" "}
+                    {formatDate(session?.expiresAt ?? null, true)}
+                  </p>
+                )}
+              </div>
+              {step === "complete" ? (
+                <>
+                  <Alert kind="success" title="Deposit confirmed">
+                    Parcel presence, door closure and relock were confirmed.
+                  </Alert>
+                  <div className="mt-4">
+                    <StatusBadge status="READY_FOR_COLLECTION" />
+                  </div>
+                  <Button className="mt-6" variant="secondary" onClick={reset}>
+                    Finish
+                  </Button>
+                </>
+              ) : (
+                <>
+                  {error ? (
+                    <Alert
+                      kind="error"
+                      title={
+                        responseUnconfirmed
+                          ? "Request result not confirmed"
+                          : "Delivery not completed"
+                      }
+                    >
+                      {error}
+                    </Alert>
+                  ) : accessExpired ? (
+                    <Alert kind="error" title="Delivery access expired">
+                      This session can no longer complete a delivery. If the
+                      door is open, close it manually so the system can relock.
+                    </Alert>
+                  ) : (
+                    <Alert title="Access granted">
+                      Unlock acknowledged for this delivery.
+                    </Alert>
+                  )}
+                  {sessionEnded || (accessExpired && step === "door") ? (
+                    <div className="mt-5">
+                      <p className="text-xs text-muted mb-4">
+                        A new attempt requires an available box. This attempt
+                        did not complete the parcel delivery.
+                      </p>
+                      <Button variant="secondary" onClick={reset}>
+                        Return to verification
+                      </Button>
+                    </div>
+                  ) : accessExpired ? (
+                    <div className="courier-action">
+                      <h2>Close the box door</h2>
+                      <p className="mt-2 text-[13px] text-muted">
+                        Closing the door does not confirm delivery. A new
+                        attempt requires verification and an available box.
+                      </p>
+                      {source === "MOCK" && (
+                        <div className="mt-5 border-t border-border pt-4">
+                          <span className="dev-label">Development simulation</span>
+                          <p className="text-xs text-muted mb-3">
+                            Simulated sensor event; no physical device is connected.
+                          </p>
+                          <Button
+                            variant="secondary"
+                            disabled={busy}
+                            onClick={() => sendEvent("DOOR_CLOSED")}
+                          >
+                            {busy ? "Processing…" : "Simulate manual door closing"}
+                          </Button>
+                        </div>
+                      )}
+                    </div>
+                  ) : (
+                    <>
+                      <div
+                        className="collection-steps"
+                        aria-label="Deposit steps"
+                      >
+                        {["Open door", "Deposit parcel", "Close door"].map(
+                          (label, index) => (
+                            <div
+                              key={label}
+                              className={`collection-step ${
+                                index < deliveryStep
+                                  ? "is-done"
+                                  : index === deliveryStep
+                                    ? "is-active"
+                                    : ""
+                              }`}
+                            >
+                              <span>
+                                0{index + 1}
+                                {index < deliveryStep ? " · Recorded" : ""}
+                              </span>
+                              {label}
+                            </div>
+                          ),
+                        )}
+                      </div>
+                      {action && (
+                        <div className="courier-action">
+                          <h2>{action.title}</h2>
+                          <p className="mt-2 text-[13px] text-muted">
+                            {action.detail}
+                          </p>
+                          {source === "MOCK" && (
+                            <div className="mt-5 border-t border-border pt-4">
+                              <span className="dev-label">
+                                Development simulation
+                              </span>
+                              <p className="text-xs text-muted mb-3">
+                                Simulated sensor events; no physical device is
+                                connected.
+                              </p>
+                              <Button
+                                variant="secondary"
+                                disabled={busy}
+                                onClick={() => sendEvent(action.event)}
+                              >
+                                {busy ? "Processing…" : action.button}
+                              </Button>
+                              {error && step === "presence" && (
+                                <div className="mt-3">
+                                  <Button
+                                    variant="secondary"
+                                    disabled={busy}
+                                    onClick={() => sendEvent("DOOR_CLOSED")}
+                                  >
+                                    Simulate manual door closing
+                                  </Button>
+                                </div>
+                              )}
+                            </div>
+                          )}
+                        </div>
+                      )}
+                    </>
+                  )}
+                </>
+              )}
+            </>
+          )}
         </section>
+        <p className="courier-footer">
+          No Courier account is required. Prototype identifiers match parcel
+          records; they do not establish Courier identity. QR scanner
+          integration is pending.
+        </p>
       </div>
     </main>
-  );
-}
-
-function Action({ onClick, busy, title, detail }: { onClick: () => void; busy: boolean; title: string; detail: string }) {
-  return <div className="rounded-xl border border-slate-200 p-4"><p className="font-semibold text-slate-900">{title}</p><p className="mt-1 text-sm text-slate-500">{detail}</p><button onClick={onClick} disabled={busy} className="mt-4 w-full rounded-lg bg-blue-600 px-4 py-3 text-sm font-semibold text-white hover:bg-blue-700 disabled:opacity-50">{busy ? "Processing…" : "Continue simulation"}</button></div>;
+  )
 }

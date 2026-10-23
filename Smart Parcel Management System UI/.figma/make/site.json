@@ -1,5 +1,7 @@
 {
-  "description": "Manage and track parcels securely with real-time monitoring, QR verification, and notifications for residents, couriers, and administrators.",
+  "title": "Parcel Guardian",
+  "language": "en",
+  "description": "Resident parcel records, notifications and temporary delivery access.",
   "robots": {
     "index": false
   },

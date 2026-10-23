@@ -34,11 +34,17 @@ function uniqueEmail(): string {
   return `phase3-${randomBytes(6).toString("hex")}@example.test`;
 }
 
-function createTestAppWithMockEvents(options: Parameters<typeof createApp>[0]) {
+function createTestAppWithPolicy(
+  nodeEnvironment: string | undefined,
+  enableFlag: string | undefined,
+  options: Parameters<typeof createApp>[0],
+) {
   const previousNodeEnvironment = process.env.NODE_ENV;
   const previousMockDeviceFlag = process.env.ENABLE_MOCK_DEVICE_EVENTS;
-  process.env.NODE_ENV = "test";
-  process.env.ENABLE_MOCK_DEVICE_EVENTS = "true";
+  if (nodeEnvironment === undefined) delete process.env.NODE_ENV;
+  else process.env.NODE_ENV = nodeEnvironment;
+  if (enableFlag === undefined) delete process.env.ENABLE_MOCK_DEVICE_EVENTS;
+  else process.env.ENABLE_MOCK_DEVICE_EVENTS = enableFlag;
   try {
     return createApp(options);
   } finally {
@@ -47,6 +53,10 @@ function createTestAppWithMockEvents(options: Parameters<typeof createApp>[0]) {
     if (previousMockDeviceFlag === undefined) delete process.env.ENABLE_MOCK_DEVICE_EVENTS;
     else process.env.ENABLE_MOCK_DEVICE_EVENTS = previousMockDeviceFlag;
   }
+}
+
+function createTestAppWithMockEvents(options: Parameters<typeof createApp>[0]) {
+  return createTestAppWithPolicy("test", "true", options);
 }
 
 function extractCookie(response: Response): string {
@@ -78,6 +88,33 @@ async function createParcel(baseUrl: string, resident: ResidentFixture, tracking
   assert.equal(response.status, 201);
   const body = await response.json() as { parcel: { id: string; trackingNumber: string } };
   return body.parcel;
+}
+
+async function seedReadyParcelWithCompletedDelivery(
+  baseUrl: string,
+  resident: ResidentFixture,
+): Promise<{ parcel: { id: string; trackingNumber: string }; deliverySessionId: string }> {
+  const parcel = await createParcel(baseUrl, resident);
+  const at = new Date();
+  await prisma.parcel.update({ where: { id: parcel.id }, data: { status: "READY_FOR_COLLECTION" } });
+  await prisma.parcelStatusHistory.create({
+    data: { parcelId: parcel.id, status: "READY_FOR_COLLECTION", changedAt: at, note: "Isolated recovery test fixture." },
+  });
+  const delivery = await prisma.accessSession.create({
+    data: {
+      parcelId: parcel.id,
+      type: "DELIVERY",
+      status: "COMPLETED",
+      createdAt: at,
+      expiresAt: new Date(at.getTime() + 10_000),
+      completedAt: at,
+      doorOpenedAt: at,
+      doorClosedAt: at,
+      parcelDetectedAt: at,
+      lockSucceededAt: at,
+    },
+  });
+  return { parcel, deliverySessionId: delivery.id };
 }
 
 async function cleanResidents(residentIds: string[]): Promise<void> {
@@ -157,6 +194,17 @@ async function courierEvent(baseUrl: string, token: string, event: string) {
     method: "POST",
     headers: { "Content-Type": "application/json", "X-Access-Session-Token": token },
     body: JSON.stringify({ event }),
+  });
+}
+
+async function residentPost(baseUrl: string, cookie: string, path: string, body?: unknown) {
+  return fetch(`${baseUrl}${path}`, {
+    method: "POST",
+    headers: {
+      Cookie: cookie,
+      ...(body === undefined ? {} : { "Content-Type": "application/json" }),
+    },
+    ...(body === undefined ? {} : { body: JSON.stringify(body) }),
   });
 }
 
@@ -443,4 +491,321 @@ test("Telegram sender failure does not fail delivery or remove website notificat
   assert.equal(await prisma.notification.count({ where: { residentId: resident.id, parcelId: parcel.id, channel: "WEBSITE", category: "DELIVERY" } }), 2, "website history includes verification and successful delivery");
   const telegramNotification = await prisma.notification.findFirst({ where: { residentId: resident.id, parcelId: parcel.id, channel: "TELEGRAM", category: "DELIVERY" } });
   assert.equal(telegramNotification?.status, "FAILED");
+});
+
+test("backend restart can explicitly restore one delivered parcel as a mock occupied scenario and collect it normally", async (context) => {
+  const original = harness();
+  const originalService = await original.start();
+  let originalClosed = false;
+  let restartedServer: Server | null = null;
+  const residentIds: string[] = [];
+  context.after(async () => {
+    if (restartedServer) await closeTestServer(restartedServer);
+    if (!originalClosed) await closeTestServer(originalService.server);
+    await cleanResidents(residentIds);
+  });
+
+  const resident = await registerResident(originalService.baseUrl);
+  residentIds.push(resident.id);
+  const parcel = await createParcel(originalService.baseUrl, resident);
+  await establishEmpty(original.device, original.now());
+  const verified = await verify(originalService.baseUrl, parcel.trackingNumber);
+  assert.equal(verified.status, 201);
+  const delivery = (await verified.json() as { session: { id: string; accessToken: string } }).session;
+  assert.equal((await courierEvent(originalService.baseUrl, delivery.accessToken, "DOOR_OPEN")).status, 200);
+  assert.equal((await courierEvent(originalService.baseUrl, delivery.accessToken, "PARCEL_PRESENT")).status, 200);
+  assert.equal((await courierEvent(originalService.baseUrl, delivery.accessToken, "DOOR_CLOSED")).status, 200);
+  const deliveryRecordBeforeRestart = await prisma.accessSession.findUnique({ where: { id: delivery.id } });
+  assert.equal(deliveryRecordBeforeRestart?.status, "COMPLETED");
+  assert.equal((await prisma.parcel.findUnique({ where: { id: parcel.id } }))?.status, "READY_FOR_COLLECTION");
+
+  await closeTestServer(originalService.server);
+  originalClosed = true;
+
+  const restartedApp = createTestAppWithMockEvents({ now: original.now });
+  const restarted = await startTestServer(restartedApp);
+  restartedServer = restarted.server;
+  const stateAfterRestart = await fetch(`${restarted.baseUrl}/api/device-state`, {
+    headers: { Cookie: resident.cookie },
+  });
+  assert.equal(stateAfterRestart.status, 200);
+  const unknownState = (await stateAfterRestart.json() as { deviceState: { freshness: string; parcelPresent: boolean | null } }).deviceState;
+  assert.equal(unknownState.freshness, "UNKNOWN");
+  assert.equal(unknownState.parcelPresent, null, "the in-memory mock starts unknown after the restarted app is created");
+
+  const misleadingEmptyInit = await residentPost(
+    restarted.baseUrl,
+    resident.cookie,
+    "/api/mock-device/initialize-empty-box",
+  );
+  assert.equal(misleadingEmptyInit.status, 409);
+  assert.equal((await misleadingEmptyInit.json() as { error: { code: string } }).error.code, "MOCK_EMPTY_INIT_CONFLICT");
+  const stateAfterRejectedEmptyInit = await fetch(`${restarted.baseUrl}/api/device-state`, {
+    headers: { Cookie: resident.cookie },
+  });
+  assert.equal((await stateAfterRejectedEmptyInit.json() as { deviceState: { freshness: string } }).deviceState.freshness, "UNKNOWN");
+
+  const restored = await residentPost(restarted.baseUrl, resident.cookie, "/api/mock-device/restore-occupied-scenario", { parcelId: parcel.id });
+  assert.equal(restored.status, 200);
+  const restoredBody = await restored.json() as {
+    simulated: boolean;
+    parcel: { id: string; trackingNumber: string; status: string };
+    deviceState: { freshness: string; parcelPresent: boolean; doorState: string; lockState: string };
+    boxAvailability: { available: boolean };
+  };
+  assert.equal(restoredBody.simulated, true);
+  assert.deepEqual(restoredBody.parcel, { id: parcel.id, trackingNumber: parcel.trackingNumber, status: "READY_FOR_COLLECTION" });
+  assert.equal(restoredBody.deviceState.freshness, "CURRENT");
+  assert.equal(restoredBody.deviceState.parcelPresent, true);
+  assert.equal(restoredBody.deviceState.doorState, "CLOSED");
+  assert.equal(restoredBody.deviceState.lockState, "LOCKED");
+  assert.equal(restoredBody.boxAvailability.available, true);
+  assert.equal((await prisma.parcel.findUnique({ where: { id: parcel.id } }))?.status, "READY_FOR_COLLECTION");
+  const deliveryRecordAfterRestore = await prisma.accessSession.findUnique({ where: { id: delivery.id } });
+  assert.equal(deliveryRecordAfterRestore?.status, "COMPLETED");
+  assert.equal(deliveryRecordAfterRestore?.completedAt?.getTime(), deliveryRecordBeforeRestart?.completedAt?.getTime());
+  const recoveryAudit = await prisma.auditLog.findFirst({
+    where: { eventType: "MOCK_OCCUPIED_SCENARIO_RESTORED", parcelId: parcel.id, actorResidentId: resident.id },
+  });
+  assert.ok(recoveryAudit);
+  const recoveryDetails = JSON.parse(recoveryAudit.details ?? "{}") as Record<string, unknown>;
+  assert.equal(recoveryDetails.physicalOccupancyConfirmed, false);
+  assert.equal(recoveryDetails.action, "EXPLICIT_OCCUPIED_COLLECTION_SIMULATION");
+
+  const collectionStart = await residentPost(restarted.baseUrl, resident.cookie, `/api/parcels/${parcel.id}/collection`);
+  assert.equal(collectionStart.status, 201);
+  const collection = (await collectionStart.json() as { session: { id: string } }).session;
+  const collectionEvent = (event: string) =>
+    residentPost(restarted.baseUrl, resident.cookie, `/api/collection-sessions/${collection.id}/events`, { event });
+  assert.equal((await collectionEvent("DOOR_OPEN")).status, 200);
+  assert.equal((await collectionEvent("PARCEL_REMOVED")).status, 200);
+  const collectionClosed = await collectionEvent("DOOR_CLOSED");
+  assert.equal(collectionClosed.status, 200);
+  assert.equal((await prisma.parcel.findUnique({ where: { id: parcel.id } }))?.status, "READY_FOR_COLLECTION", "physical collection steps still await Resident confirmation");
+  const confirmed = await residentPost(
+    restarted.baseUrl,
+    resident.cookie,
+    `/api/parcels/${parcel.id}/collection/confirm`,
+    { sessionId: collection.id },
+  );
+  assert.equal(confirmed.status, 200);
+  assert.equal((await prisma.parcel.findUnique({ where: { id: parcel.id } }))?.status, "COLLECTED");
+  assert.equal(
+    (await prisma.parcelStatusHistory.findMany({ where: { parcelId: parcel.id }, orderBy: { changedAt: "asc" } }))
+      .map((entry) => entry.status)
+      .join(","),
+    "PENDING,VERIFIED,READY_FOR_COLLECTION,COLLECTED",
+  );
+});
+
+test("occupied mock recovery requires Resident authentication and the explicit development/test opt-in", async (context) => {
+  const residentIds: string[] = [];
+  const servers: Server[] = [];
+  context.after(async () => {
+    for (const server of servers) await closeTestServer(server);
+    await cleanResidents(residentIds);
+  });
+
+  const protectedServer = await startTestServer(createTestAppWithMockEvents({ sessionCookieSecure: false }));
+  servers.push(protectedServer.server);
+  const unauthenticated = await residentPost(
+    protectedServer.baseUrl,
+    "",
+    "/api/mock-device/restore-occupied-scenario",
+    { parcelId: "not-authorized" },
+  );
+  assert.equal(unauthenticated.status, 401);
+
+  for (const environment of [
+    { nodeEnvironment: "production", enableFlag: "true" },
+    { nodeEnvironment: "test", enableFlag: "false" },
+  ]) {
+    const disabledServer = await startTestServer(createTestAppWithPolicy(
+      environment.nodeEnvironment,
+      environment.enableFlag,
+      { sessionCookieSecure: false },
+    ));
+    servers.push(disabledServer.server);
+    const resident = await registerResident(disabledServer.baseUrl);
+    residentIds.push(resident.id);
+    const disabled = await residentPost(
+      disabledServer.baseUrl,
+      resident.cookie,
+      "/api/mock-device/restore-occupied-scenario",
+      { parcelId: "not-authorized" },
+    );
+    assert.equal(disabled.status, 404, `${environment.nodeEnvironment} with flag ${environment.enableFlag} must not expose recovery`);
+    assert.equal((await disabled.json() as { error: { code: string } }).error.code, "MOCK_EVENTS_DISABLED");
+  }
+});
+
+test("occupied recovery preserves parcel ownership and rejects active sessions", async (context) => {
+  const testApp = harness();
+  const { server, baseUrl } = await testApp.start();
+  const residentIds: string[] = [];
+  context.after(async () => { await closeTestServer(server); await cleanResidents(residentIds); });
+  const owner = await registerResident(baseUrl);
+  const otherResident = await registerResident(baseUrl);
+  residentIds.push(owner.id, otherResident.id);
+  const { parcel } = await seedReadyParcelWithCompletedDelivery(baseUrl, owner);
+
+  const wrongOwner = await residentPost(
+    baseUrl,
+    otherResident.cookie,
+    "/api/mock-device/restore-occupied-scenario",
+    { parcelId: parcel.id },
+  );
+  assert.equal(wrongOwner.status, 404);
+  assert.equal((await wrongOwner.json() as { error: { code: string } }).error.code, "PARCEL_NOT_FOUND");
+  assert.equal((await testApp.device.readState()).parcelPresent, null);
+
+  const active = await prisma.accessSession.create({
+    data: {
+      parcelId: parcel.id,
+      residentId: owner.id,
+      type: "COLLECTION",
+      status: "ACTIVE",
+      expiresAt: new Date(Date.now() + 60_000),
+    },
+  });
+  const activeRejected = await residentPost(
+    baseUrl,
+    owner.cookie,
+    "/api/mock-device/restore-occupied-scenario",
+    { parcelId: parcel.id },
+  );
+  assert.equal(activeRejected.status, 409);
+  assert.equal((await activeRejected.json() as { error: { code: string } }).error.code, "ACCESS_SESSION_ACTIVE");
+  assert.equal((await prisma.accessSession.findUnique({ where: { id: active.id } }))?.status, "ACTIVE");
+  assert.equal((await prisma.parcel.findUnique({ where: { id: parcel.id } }))?.status, "READY_FOR_COLLECTION");
+  assert.equal((await testApp.device.readState()).parcelPresent, null);
+  assert.equal(
+    await prisma.auditLog.count({ where: { eventType: "MOCK_OCCUPIED_SCENARIO_RESTORED", parcelId: parcel.id } }),
+    0,
+  );
+});
+
+test("occupied recovery rejects multiple waiting parcels in the single-box MVP", async (context) => {
+  const testApp = harness();
+  const { server, baseUrl } = await testApp.start();
+  const residentIds: string[] = [];
+  context.after(async () => { await closeTestServer(server); await cleanResidents(residentIds); });
+  const resident = await registerResident(baseUrl);
+  residentIds.push(resident.id);
+  const first = await seedReadyParcelWithCompletedDelivery(baseUrl, resident);
+  const second = await seedReadyParcelWithCompletedDelivery(baseUrl, resident);
+
+  const response = await residentPost(
+    baseUrl,
+    resident.cookie,
+    "/api/mock-device/restore-occupied-scenario",
+    { parcelId: first.parcel.id },
+  );
+  assert.equal(response.status, 409);
+  assert.equal((await response.json() as { error: { code: string } }).error.code, "MOCK_RECOVERY_AMBIGUOUS");
+  assert.equal((await testApp.device.readState()).parcelPresent, null);
+  assert.equal((await prisma.parcel.findUnique({ where: { id: first.parcel.id } }))?.status, "READY_FOR_COLLECTION");
+  assert.equal((await prisma.parcel.findUnique({ where: { id: second.parcel.id } }))?.status, "READY_FOR_COLLECTION");
+});
+
+test("mock initialization never closes or revives an interrupted open-door session", async (context) => {
+  const testApp = harness({
+    initialState: {
+      connectionStatus: "CONNECTED",
+      parcelPresent: false,
+      doorState: "OPEN",
+      lockState: "UNLOCKED",
+    },
+  });
+  const { server, baseUrl } = await testApp.start();
+  const residentIds: string[] = [];
+  context.after(async () => { await closeTestServer(server); await cleanResidents(residentIds); });
+  const resident = await registerResident(baseUrl);
+  residentIds.push(resident.id);
+  const { parcel } = await seedReadyParcelWithCompletedDelivery(baseUrl, resident);
+  const openedAt = testApp.now();
+  const interrupted = await prisma.accessSession.create({
+    data: {
+      parcelId: parcel.id,
+      residentId: resident.id,
+      type: "COLLECTION",
+      status: "FAILED",
+      failureReason: "BACKEND_RESTART",
+      expiresAt: new Date(openedAt.getTime() + 10_000),
+      doorOpenedAt: openedAt,
+    },
+  });
+
+  for (const path of [
+    "/api/mock-device/restore-occupied-scenario",
+    "/api/mock-device/initialize-empty-box",
+  ]) {
+    const body = path.endsWith("restore-occupied-scenario") ? { parcelId: parcel.id } : undefined;
+    const response = await residentPost(baseUrl, resident.cookie, path, body);
+    assert.equal(response.status, 409);
+    assert.equal((await response.json() as { error: { code: string } }).error.code, "MOCK_INTERRUPTED_SESSION");
+  }
+  const unchangedSession = await prisma.accessSession.findUnique({ where: { id: interrupted.id } });
+  assert.equal(unchangedSession?.status, "FAILED");
+  assert.equal(unchangedSession?.doorClosedAt, null, "initialization must not manufacture a door-close timestamp");
+  const unchangedDevice = await testApp.device.readState();
+  assert.equal(unchangedDevice.doorState, "OPEN");
+  assert.equal(unchangedDevice.lockState, "UNLOCKED");
+  assert.equal((await prisma.parcel.findUnique({ where: { id: parcel.id } }))?.status, "READY_FOR_COLLECTION");
+});
+
+test("occupied recovery rejects incomplete delivery evidence and a completed collection awaiting confirmation", async (context) => {
+  const testApp = harness();
+  const { server, baseUrl } = await testApp.start();
+  const residentIds: string[] = [];
+  context.after(async () => { await closeTestServer(server); await cleanResidents(residentIds); });
+  const resident = await registerResident(baseUrl);
+  residentIds.push(resident.id);
+
+  const incomplete = await createParcel(baseUrl, resident);
+  await prisma.parcel.update({ where: { id: incomplete.id }, data: { status: "READY_FOR_COLLECTION" } });
+  await prisma.parcelStatusHistory.create({ data: { parcelId: incomplete.id, status: "READY_FOR_COLLECTION" } });
+  const missingDelivery = await residentPost(
+    baseUrl,
+    resident.cookie,
+    "/api/mock-device/restore-occupied-scenario",
+    { parcelId: incomplete.id },
+  );
+  assert.equal(missingDelivery.status, 409);
+  assert.equal((await missingDelivery.json() as { error: { code: string } }).error.code, "MOCK_RECOVERY_DELIVERY_NOT_CONFIRMED");
+  assert.equal((await testApp.device.readState()).parcelPresent, null);
+
+  await prisma.parcelStatusHistory.deleteMany({ where: { parcelId: incomplete.id } });
+  await prisma.parcel.delete({ where: { id: incomplete.id } });
+  const { parcel, deliverySessionId } = await seedReadyParcelWithCompletedDelivery(baseUrl, resident);
+  const delivery = await prisma.accessSession.findUniqueOrThrow({ where: { id: deliverySessionId } });
+  const collectionAt = new Date();
+  const completedCollection = await prisma.accessSession.create({
+    data: {
+      parcelId: parcel.id,
+      residentId: resident.id,
+      type: "COLLECTION",
+      status: "COMPLETED",
+      expiresAt: new Date(collectionAt.getTime() + 10_000),
+      completedAt: collectionAt,
+      doorOpenedAt: collectionAt,
+      doorClosedAt: collectionAt,
+      parcelRemovedAt: collectionAt,
+      lockSucceededAt: collectionAt,
+      awaitingConfirmation: true,
+    },
+  });
+
+  const collectionConflict = await residentPost(
+    baseUrl,
+    resident.cookie,
+    "/api/mock-device/restore-occupied-scenario",
+    { parcelId: parcel.id },
+  );
+  assert.equal(collectionConflict.status, 409);
+  assert.equal((await collectionConflict.json() as { error: { code: string } }).error.code, "MOCK_RECOVERY_COLLECTION_CONFLICT");
+  assert.equal((await prisma.accessSession.findUnique({ where: { id: completedCollection.id } }))?.awaitingConfirmation, true);
+  assert.equal((await prisma.accessSession.findUnique({ where: { id: delivery.id } }))?.status, "COMPLETED");
+  assert.equal((await prisma.parcel.findUnique({ where: { id: parcel.id } }))?.status, "READY_FOR_COLLECTION");
+  assert.equal((await testApp.device.readState()).parcelPresent, null);
 });
