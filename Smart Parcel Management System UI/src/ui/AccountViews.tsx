@@ -249,7 +249,7 @@ export function ProfilePage({
             <Field
               label="Telegram chat ID"
               optional
-              hint="Use the destination provided during prototype setup."
+              hint="Start the project bot first, then use the numeric chat ID for your private chat."
             >
               <input
                 className="field-input"

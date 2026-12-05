@@ -177,6 +177,10 @@ The script checks the project folders, Node.js, pnpm, installed dependencies, an
 5. Return to the Resident application, open the parcel, and follow the collection steps. Simulate door opening, parcel removal, and manual closure; confirm collection as the Resident. A successful workflow reaches `COLLECTED`.
 6. Inspect the status history and website notifications in Resident views or Prisma Studio.
 
+The Resident sign-in page provides **Forgot password?**. Configure `PUBLIC_APP_URL`, `RESEND_API_KEY`, and `PASSWORD_RESET_FROM` in the server environment and apply the migrations to send one-time email links. The sender needs a domain verified with the email provider. Each link expires after 30 minutes and a successful reset ends existing Resident sessions.
+
+For Telegram delivery, configure the project bot with `TELEGRAM_BOT_TOKEN`, start the bot from your Telegram account, and save the private chat's numeric ID in the Resident profile. Keep provider keys in the environment.
+
 The mock device state is held in memory and starts as unknown after a backend restart. Choose the Resident **Development tools** action that matches the demo:
 
 - **No parcel is waiting for collection:** choose **Initialize empty mock box** to simulate an empty, closed and locked compartment. Parcel and access-session records are unchanged.
@@ -187,7 +191,7 @@ The mock device state is held in memory and starts as unknown after a backend re
 
 The development mock simulates device reports and events in software so the Resident and Courier workflows can be exercised without hardware. It is enabled only by the local development startup command or explicit development/test opt-in. It is not a live sensor reading and does not move a physical lock.
 
-The ESP32 hardware is used by standalone bench tools. The Courier and Resident web workflows still use the application device boundary. Live integration and physical acceptance of those workflows remain pending.
+For the physical workflow, use **Start Live Box** with the USB camera and PG1 controller. A full local delivery and collection passed on the prototype. See the [integration record](docs/PARCEL_GUARDIAN_INTEGRATION.md) for the coverage and remaining hardware limitations.
 
 ### Local ESP32-CAM QR unlock demo
 

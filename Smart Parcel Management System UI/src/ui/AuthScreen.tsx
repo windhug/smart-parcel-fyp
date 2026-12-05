@@ -131,6 +131,9 @@ export default function AuthScreen({
                   : "Create account"}
             </Button>
           </form>
+          {mode === "login" && (
+            <p className="auth-switch"><a className="text-link" href="/?auth=forgot">Forgot password?</a></p>
+          )}
           <p className="auth-switch">
             {mode === "login" ? "New Resident?" : "Already registered?"}{" "}
             <button

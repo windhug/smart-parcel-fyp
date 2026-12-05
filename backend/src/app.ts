@@ -7,6 +7,7 @@ import { DeviceStateBoundary } from "./device/DeviceStateBoundary.js";
 import type { DeviceAdapter } from "./device/DeviceAdapter.js";
 import { mockDeviceEventsEnabled as readMockDevicePolicy } from "./device/mockDevicePolicy.js";
 import { createAuthRouter } from "./auth/authRoutes.js";
+import { configuredPasswordResetDelivery, type PasswordResetDelivery } from "./auth/passwordResetMail.js";
 import { requireResident, secureCookiesByDefault } from "./auth/residentSession.js";
 import { sendApiError } from "./http/errors.js";
 import { createNotificationRouter } from "./routes/notificationRoutes.js";
@@ -31,6 +32,7 @@ export type AppDependencies = {
   doorOpenTimeoutMs?: number;
   deviceStateFreshnessMs?: number;
   telegramSender?: TelegramSender;
+  passwordResetDelivery?: PasswordResetDelivery;
 };
 
 function configuredPositiveInteger(value: number | undefined, envName: string, defaultValue: number): number {
@@ -97,7 +99,8 @@ export function createApp(dependencies: AppDependencies = {}): Express {
     }
   });
 
-  app.use("/api/auth", createAuthRouter({ database, now, secureCookie }));
+  const passwordResetDelivery = dependencies.passwordResetDelivery ?? configuredPasswordResetDelivery(process.env);
+  app.use("/api/auth", createAuthRouter({ database, now, secureCookie, passwordResetDelivery }));
   app.use("/api/courier", createCourierRouter({
     database, deviceAdapter, mockDeviceAdapter, telegramSender, now, accessSessionTtlMs, allowMockDeviceEvents,
     checkDoorTimeout: () => doorOpenMonitor.checkOnce(),

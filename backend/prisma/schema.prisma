@@ -85,8 +85,18 @@ model Resident {
   parcels        Parcel[]
   sessions       AccessSession[]
   webSessions    ResidentSession[]
+  passwordReset  ResidentPasswordReset?
   notifications  Notification[]
   auditLogs      AuditLog[]
+}
+
+model ResidentPasswordReset {
+  residentId  String   @id
+  email       String
+  tokenHash   String   @unique
+  requestedAt DateTime
+  expiresAt   DateTime
+  resident    Resident @relation(fields: [residentId], references: [id], onDelete: Cascade)
 }
 
 model Parcel {

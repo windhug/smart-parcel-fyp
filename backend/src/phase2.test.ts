@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
 import { createServer, type Server } from "node:http";
-import { once } from "node:events";
+import { EventEmitter, once } from "node:events";
 import test from "node:test";
 import { prisma } from "./lib/prisma.js";
 import { createApp } from "./app.js";
@@ -102,6 +102,48 @@ test("Resident registration stores only a token hash and supports session/logout
   assert.equal(logoutResponse.status, 204);
   assert.match(logoutResponse.headers.get("set-cookie") ?? "", /Max-Age=0/i);
   assert.equal((await fetch(`${baseUrl}/api/auth/session`, { headers: { Cookie: cookie } })).status, 401);
+});
+
+test("password reset hides account existence, expires, can be used once, and revokes existing sessions", async (context) => {
+  let time = Date.now();
+  const sent = new EventEmitter();
+  const { server, baseUrl } = await startTestServer(createApp({ now: () => new Date(time),
+    passwordResetDelivery: async (email, token) => { sent.emit("reset", { email, token }); } }));
+  const residentIds: string[] = [];
+  context.after(async () => { await closeTestServer(server); await cleanResidents(residentIds); });
+  const email = uniqueEmail();
+  const resident = await registerResident(baseUrl, email);
+  residentIds.push(resident.id);
+  const post = (path: string, body: unknown) => fetch(`${baseUrl}/api/auth/${path}`, { method: "POST",
+    headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+  const unknown = await post("forgot-password", { email: uniqueEmail() });
+  assert.equal(unknown.status, 202);
+  assert.deepEqual(await unknown.json(), { accepted: true });
+
+  async function requestLink() {
+    const delivery = once(sent, "reset", { signal: AbortSignal.timeout(5000) });
+    const response = await post("forgot-password", { email });
+    assert.equal(response.status, 202);
+    assert.deepEqual(await response.json(), { accepted: true });
+    const [message] = await delivery;
+    assert.equal(message.email, email);
+    const grant = await prisma.residentPasswordReset.findUniqueOrThrow({ where: { residentId: resident.id } });
+    assert.notEqual(grant.tokenHash, message.token);
+    assert.equal(grant.tokenHash.length, 64);
+    return message.token as string;
+  }
+
+  const expired = await requestLink();
+  const password = "new-phase-two-password";
+  time += 30 * 60 * 1000 + 1;
+  assert.equal((await post("reset-password", { token: expired, password })).status, 400);
+  const token = await requestLink();
+  const attempts = await Promise.all([post("reset-password", { token, password }), post("reset-password", { token, password })]);
+  assert.deepEqual(attempts.map(response => response.status).sort(), [204, 400]);
+  const prior = await fetch(`${baseUrl}/api/auth/session`, { headers: { Cookie: resident.cookie } });
+  assert.equal(prior.status, 401);
+  assert.equal((await post("login", { email, password: "phase-two-password" })).status, 401);
+  assert.equal((await post("login", { email, password })).status, 200);
 });
 
 test("registration rejects duplicate email and login rejects invalid credentials", async (context) => {
