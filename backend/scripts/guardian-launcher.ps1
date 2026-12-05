@@ -144,6 +144,7 @@ function Start-DemoServer([string]$mode,[string]$db,[string]$portName,[string[]]
         ENABLE_MOCK_DEVICE_EVENTS=$(if($isLive){'false'}else{'true'});
         GUARDIAN_DEVKIT_PORT=$portName;
         GUARDIAN_EMPTY_BASELINE_CM=$emptyBaseline;
+        GUARDIAN_BOX_OWNER_ID=$(if($isLive){[string]$script:calibration.ownerResidentId}else{''});
         GUARDIAN_PRESENT_MAX_CM=$limits[0];GUARDIAN_EMPTY_MIN_CM=$limits[1];GUARDIAN_EMPTY_MAX_CM=$limits[2]
     }
     if (!$isLive) { $vars.TELEGRAM_BOT_TOKEN=''; $vars.DOTENV_CONFIG_PATH=$dotenvPath }
@@ -272,7 +273,7 @@ $save=Button 'Save empty reference' 586 184 211 { In-Ui {
     }
     if (@($samples | Where-Object { $_ -le 3.5 -or $_ -gt 400 }).Count) { throw 'The empty box echoes are outside the supported range.' }
     [void][IO.Directory]::CreateDirectory($local)
-    $script:calibration = [pscustomobject]@{emptyBaselineCm=$samples}
+    $script:calibration = [pscustomobject]@{emptyBaselineCm=$samples;ownerResidentId=$script:calibration.ownerResidentId}
     $script:calibration | ConvertTo-Json | Set-Content -LiteralPath $settingsPath -Encoding UTF8
     $baselineStatus.Text = 'Empty reference saved from 24 readings. Recheck if the sensor or box moves.'
     Log 'Empty reference saved on this PC.'

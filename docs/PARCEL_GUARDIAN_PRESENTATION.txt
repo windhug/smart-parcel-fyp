@@ -55,6 +55,15 @@ LIVE PRESENTATION
    successful end-to-end run as presentation backup; do not use real addresses,
    passwords or personal participant data in that recording.
 
+BOX OWNER CONTROLS
+  On the computer connected to the box, run Set-Guardian-Owner.cmd and enter
+  the email of the existing Resident account you want to designate. This saves
+  that account's local ID. Restart Parcel Guardian and log in as that account.
+  Guardian Box shows Unlock box for 5 seconds and Silence buzzer. Manual unlock
+  requires current sensor readings, a closed box and no active delivery or pick-up.
+  Silence lasts until the door closes. It leaves the door and parcel workflow alone.
+  Use the current PG1 sketch for remote buzzer commands through the local app.
+
 WHERE IS THE DATABASE?
   Live: backend\dev.db by default (or the local SQLite file set in backend\.env).
   Rehearsal: under .guardian-local\rehearsals; each run has its own SQLite.

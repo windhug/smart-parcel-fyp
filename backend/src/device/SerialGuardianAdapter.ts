@@ -42,9 +42,12 @@ export class SerialGuardianAdapter implements DeviceAdapter {
   private candidate: boolean | null = null;
   private count = 0;
   private pending: ((reply: Reply) => void) | null = null;
+  private pendingExpectedPresence: boolean | null = null;
+  private pendingMute: ((received: boolean) => void) | null = null;
+  private muteSupported = false;
   private unlockReceipt: { commandId: string; snapshot: DeviceSnapshot } | null = null;
 
-  constructor(private readonly write: (message: "pulse") => void,
+  constructor(private readonly write: (message: "pulse" | "mute") => void,
       private readonly calibration: RangeCalibration, private readonly now = () => new Date()) {
     validateCalibration(calibration);
     this.nearestEmptyCm = "emptyBaselineCm" in calibration ? Math.min(...calibration.emptyBaselineCm) : undefined;
@@ -67,16 +70,25 @@ export class SerialGuardianAdapter implements DeviceAdapter {
     if (!this.healthy) return;
     if (timing.test(line)) { this.verified = true; return; }
     if (line.startsWith("PG_TIMING_V1 ")) { this.disconnect(); return; }
+    if (line === "PG_CAPS_V1 mute=1") { this.muteSupported = true; return; }
+    if (line === "PG_BUZZER_ACK OFF" && this.pendingMute) {
+      const frame = this.current();
+      if (frame) this.frame = { ...frame, buzzer: "OFF" };
+      this.pendingMute(!!frame);
+      return;
+    }
     const match = reading.exec(line);
     if (!match) {
       if (line === "PG_ACK 5000" && this.pending) {
         const frame = this.current();
-        if (!frame || !this.cycle || frame.door !== "CLOSED" || this.presence !== !this.cycle.desired) {
+        if (!frame || frame.door !== "CLOSED" || this.pendingExpectedPresence === null || this.presence !== this.pendingExpectedPresence) {
           this.disconnect();
           return;
         }
-        this.cycle.baseline = frame.seq;
-        this.cycle.doorCount = frame.openings;
+        if (this.cycle) {
+          this.cycle.baseline = frame.seq;
+          this.cycle.doorCount = frame.openings;
+        }
         this.frame = { ...frame, relay: "PULSE" };
         this.pending("ack");
       } else if (line.startsWith("PG_REFUSED ")) this.pending?.("refused");
@@ -112,6 +124,7 @@ export class SerialGuardianAdapter implements DeviceAdapter {
   disconnect(): void {
     this.healthy = false;
     this.pending?.("uncertain");
+    this.pendingMute?.(false);
     if (this.cycle) this.cycle.invalid = true;
   }
 
@@ -164,16 +177,36 @@ export class SerialGuardianAdapter implements DeviceAdapter {
     if (command.action === "BUZZER_ON" || command.action === "BUZZER_OFF") {
       return frame.buzzer === (command.action === "BUZZER_ON" ? "ON" : "OFF") ? ack(frame.at) : reject("INVALID_COMMAND");
     }
+    if (command.action === "MUTE_DOOR_ALARM") {
+      if (frame.door === "UNKNOWN") return reject("INVALID_COMMAND");
+      if (frame.door === "CLOSED" && frame.buzzer === "OFF") return ack(frame.at);
+      if (!this.muteSupported) return reject("DEVICE_ERROR");
+      if (this.pendingMute) return reject("DUPLICATE");
+      const muted = await new Promise<boolean>((resolve) => {
+        const timer = setTimeout(() => this.pendingMute?.(false), 1500);
+        this.pendingMute = (received) => { clearTimeout(timer); this.pendingMute = null; resolve(received); };
+        try { this.write("mute"); } catch { this.pendingMute?.(false); }
+      });
+      return muted ? ack(this.now()) : reject("DEVICE_ERROR");
+    }
     if (this.pending || this.cycle) return reject("DUPLICATE");
     const expected = command.expectedParcelPresent;
     if (frame.door !== "CLOSED" || frame.relay !== "READY" || typeof expected !== "boolean" || this.presence !== expected) {
       return reject("INVALID_COMMAND");
     }
-    this.cycle = { id: command.accessSessionId, baseline: frame.seq, doorCount: frame.openings,
-      desired: !expected, openedAt: null, closedAt: null, confirmedAt: null, count: 0, invalid: false };
+    if (command.action === "UNLOCK") {
+      this.cycle = { id: command.accessSessionId, baseline: frame.seq, doorCount: frame.openings,
+        desired: !expected, openedAt: null, closedAt: null, confirmedAt: null, count: 0, invalid: false };
+    }
+    this.pendingExpectedPresence = expected;
     const reply = await new Promise<Reply>((resolve) => {
       const timer = setTimeout(() => this.pending?.("uncertain"), 1500);
-      this.pending = (status) => { clearTimeout(timer); this.pending = null; resolve(status); };
+      this.pending = (status) => {
+        clearTimeout(timer);
+        this.pending = null;
+        this.pendingExpectedPresence = null;
+        resolve(status);
+      };
       try { this.write("pulse"); } catch { this.pending?.("uncertain"); }
     });
     if (reply !== "ack" || !this.healthy) {
@@ -182,6 +215,7 @@ export class SerialGuardianAdapter implements DeviceAdapter {
       return reject(reply === "refused" ? "INVALID_COMMAND" : "DEVICE_ERROR");
     }
     const at = this.now();
+    if (command.action === "MANUAL_UNLOCK") return ack(at);
     // ACK is tied to this single write. Firmware double-checks the debounced closed door.
     this.unlockReceipt = { commandId: command.commandId, snapshot: { source: this.source, connectionStatus: "CONNECTED",
       doorState: "CLOSED", parcelPresent: expected, lockState: "UNLOCKED", buzzerState: frame.buzzer,

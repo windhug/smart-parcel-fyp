@@ -181,6 +181,8 @@ The Resident sign-in page provides **Forgot password?**. Configure `PUBLIC_APP_U
 
 For Telegram delivery, configure the project bot with `TELEGRAM_BOT_TOKEN`, start the bot from your Telegram account, and save the private chat's numeric ID in the Resident profile. Keep provider keys in the environment.
 
+To enable local owner controls, run `Set-Guardian-Owner.cmd` on the computer attached to the box and select an existing Resident by email. After restarting Live Box, that account can request a five-second manual unlock or silence an open-door buzzer until the door closes. The server checks the configured account and current box state, and manual actions do not advance parcel statuses.
+
 The mock device state is held in memory and starts as unknown after a backend restart. Choose the Resident **Development tools** action that matches the demo:
 
 - **No parcel is waiting for collection:** choose **Initialize empty mock box** to simulate an empty, closed and locked compartment. Parcel and access-session records are unchanged.

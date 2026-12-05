@@ -25,6 +25,7 @@ unsigned long relayChangedMs = 0;
 bool rawDoorOpen = false;
 bool doorOpen = false;
 bool doorAlarmActive = false;
+bool doorAlarmMuted = false;
 bool manualBeepActive = false;
 bool relayActive = false;
 uint32_t sampleNumber = 0;
@@ -32,8 +33,13 @@ uint32_t doorOpenings = 0;
 
 enum class UnlockState { Ready, Pulse, DoorNotClosed, NoEcho };
 
+bool buzzerIsActive() {
+  return manualBeepActive || (doorAlarmActive && !doorAlarmMuted);
+}
+
 void updateDoor(unsigned long now) {
   const bool reading = digitalRead(doorPin) == HIGH;
+  if (!reading && !doorOpen) doorAlarmMuted = false;
   if (reading != rawDoorOpen) {
     rawDoorOpen = reading;
     rawDoorChangedMs = now;
@@ -48,6 +54,7 @@ void updateDoor(unsigned long now) {
       ++doorOpenings;
     } else {
       doorAlarmActive = false;
+      doorAlarmMuted = false;
     }
   }
 
@@ -91,6 +98,7 @@ const char *unlockStateName(UnlockState state) {
 void reportUnlockStatus(unsigned long now) {
   Serial.printf("PG_TIMING_V1 pulse_ms=%lu cooldown_ms=0 state=%s\n",
                 relayPulseMs, unlockStateName(getUnlockState(now)));
+  Serial.println("PG_CAPS_V1 mute=1");
 }
 
 void requestUnlock(unsigned long now) {
@@ -117,7 +125,7 @@ void printReading() {
   Serial.printf("PG1 %lu %lu %s %s %s %lu\n",
                 static_cast<unsigned long>(++sampleNumber), static_cast<unsigned long>(doorOpenings),
                 contact, unlockStateName(getUnlockState(millis())),
-                (doorAlarmActive || manualBeepActive) ? "ON" : "OFF", lastEchoUs);
+                buzzerIsActive() ? "ON" : "OFF", lastEchoUs);
 }
 
 void setup() {
@@ -156,11 +164,16 @@ void loop() {
   }
 
   const int command = Serial.read();
-  if (command == 'b' && !manualBeepActive && !doorAlarmActive) {
+  if (command == 'b' && !manualBeepActive && !doorAlarmActive && !doorAlarmMuted) {
     beepStartedMs = now;
     manualBeepActive = true;
   }
-  digitalWrite(buzzerPin, manualBeepActive || doorAlarmActive ? LOW : HIGH);
+  if (command == 'm') {
+    manualBeepActive = false;
+    doorAlarmMuted = doorOpen || rawDoorOpen;
+  }
+  digitalWrite(buzzerPin, buzzerIsActive() ? LOW : HIGH);
+  if (command == 'm') Serial.println("PG_BUZZER_ACK OFF");
 
   if (alarmWasActive != doorAlarmActive) {
     Serial.println(doorAlarmActive ? "Door alarm ON." : "Door alarm OFF.");

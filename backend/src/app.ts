@@ -19,6 +19,7 @@ import { TelegramBotApiSender, type TelegramSender } from "./notifications/teleg
 import { DoorOpenMonitor } from "./phase3/DoorOpenMonitor.js";
 import { assessBoxState } from "./phase3/boxState.js";
 import { createMockDeviceRouter } from "./routes/mockDeviceRoutes.js";
+import { createBoxOwnerRouter } from "./routes/boxOwnerRoutes.js";
 
 export type AppDependencies = {
   database?: PrismaClient;
@@ -33,6 +34,7 @@ export type AppDependencies = {
   deviceStateFreshnessMs?: number;
   telegramSender?: TelegramSender;
   passwordResetDelivery?: PasswordResetDelivery;
+  boxOwnerResidentId?: string;
 };
 
 function configuredPositiveInteger(value: number | undefined, envName: string, defaultValue: number): number {
@@ -106,6 +108,7 @@ export function createApp(dependencies: AppDependencies = {}): Express {
     checkDoorTimeout: () => doorOpenMonitor.checkOnce(),
   }));
   app.use("/api", requireResident(database, now, secureCookie));
+  app.use("/api/box-owner", createBoxOwnerRouter(database, deviceAdapter, now, dependencies.boxOwnerResidentId ?? process.env.GUARDIAN_BOX_OWNER_ID));
   app.use("/api", createCollectionRouter({
     database, deviceAdapter, mockDeviceAdapter, telegramSender, now, accessSessionTtlMs, allowMockDeviceEvents,
     checkDoorTimeout: () => doorOpenMonitor.checkOnce(),

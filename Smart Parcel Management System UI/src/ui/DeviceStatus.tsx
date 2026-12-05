@@ -1,5 +1,6 @@
-import type { ReactNode } from "react"
+import { useEffect, useState, type ReactNode } from "react"
 import type { BoxAvailability, DeviceState } from "../phase2/api"
+import { requestApi } from "../phase2/apiRequest"
 import { Button, formatDate } from "./common"
 import { deviceReportProblem } from "./deviceFeedback"
 
@@ -8,6 +9,46 @@ export type DeviceStatusProps = {
   lastKnownDeviceState: DeviceState | null
   availability: BoxAvailability | null
   unavailable: boolean
+}
+
+function BoxOwnerControls() {
+  const [enabled, setEnabled] = useState(false)
+  const [action, setAction] = useState<"unlock" | "mute" | null>(null)
+  const [message, setMessage] = useState("")
+  const [error, setError] = useState("")
+  useEffect(() => {
+    const controller = new AbortController()
+    void requestApi<{ enabled: boolean }>("/box-owner", { signal: controller.signal }).then(result => {
+      if (!controller.signal.aborted) setEnabled(result.enabled)
+    }).catch(() => {})
+    return () => controller.abort()
+  }, [])
+
+  async function send(control: "unlock" | "mute") {
+    if (action) return
+    setAction(control)
+    setError("")
+    setMessage("")
+    try {
+      await requestApi(`/box-owner/${control}`, { method: "POST" })
+      setMessage(control === "unlock" ? "Unlock command acknowledged. Close the box by hand afterward."
+        : "Buzzer silenced for this opening. The door alarm resets once the door closes.")
+    } catch (failure) {
+      setError(failure instanceof Error ? failure.message : "The box did not confirm the command.")
+    } finally { setAction(null) }
+  }
+
+  if (!enabled) return null
+  return (
+    <div className="mt-4 grid gap-2">
+      <div className="flex flex-wrap gap-2">
+        <Button variant="secondary" disabled={action !== null} onClick={() => void send("unlock")}>Unlock box for 5 seconds</Button>
+        <Button variant="secondary" disabled={action !== null} onClick={() => void send("mute")}>Silence buzzer</Button>
+      </div>
+      {message && <p role="status" className="text-sm">{message}</p>}
+      {error && <p role="alert" className="text-sm">{error}</p>}
+    </div>
+  )
 }
 
 export default function DeviceStatus({
@@ -145,6 +186,7 @@ export default function DeviceStatus({
             </p>
           </div>
         )}
+        <BoxOwnerControls />
         {children}
       </div>
     </section>

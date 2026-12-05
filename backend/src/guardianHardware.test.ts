@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { createServer } from "node:http";
 import test from "node:test";
+import bcrypt from "bcryptjs";
 import jpeg from "jpeg-js";
 import { PNG } from "pngjs";
 import QRCode from "qrcode";
@@ -14,9 +15,12 @@ import { GuardianWorkflowMonitor } from "./phase3/GuardianWorkflowMonitor.js";
 const calibration = { presentMax: 12, emptyMin: 18, emptyMax: 20 };
 const telegram = { async sendMessage() { throw new Error("Outbound Telegram disabled in tests."); } };
 function fixture(cooldownMs = 0, ranges: RangeCalibration = calibration) {
-  let ms = Date.now(), seq = 0, openings = 0, writes = 0;
+  let ms = Date.now(), seq = 0, openings = 0, writes = 0, mutes = 0;
   const now = () => new Date(ms);
-  const board: SerialGuardianAdapter = new SerialGuardianAdapter(() => { writes++; board.ingest("PG_ACK 5000"); }, ranges, now);
+  const board: SerialGuardianAdapter = new SerialGuardianAdapter(command => {
+    if (command === "mute") { mutes++; board.ingest("PG_BUZZER_ACK OFF"); }
+    else { writes++; board.ingest("PG_ACK 5000"); }
+  }, ranges, now);
   board.ingest(`PG_TIMING_V1 pulse_ms=5000 cooldown_ms=${cooldownMs} state=READY`);
   function frames(n: number, door = "CLOSED", relay = "READY", echo = 1100, buzzer = "OFF") {
     for (let i = 0; i < n; i++) {
@@ -25,7 +29,7 @@ function fixture(cooldownMs = 0, ranges: RangeCalibration = calibration) {
     }
   }
   return { board, now, frames, writes: () => writes, open: () => { ++openings; frames(1, "OPEN", "PULSE", 0); },
-    raw: (s: string) => board.ingest(s), tick: (amount: number) => { ms += amount; } };
+    mutes: () => mutes, raw: (s: string) => board.ingest(s), tick: (amount: number) => { ms += amount; } };
 }
 
 test("serial guard requires fresh, consecutive calibrated samples and does not treat no echo as empty", async () => {
@@ -94,6 +98,63 @@ test("measured empty echoes confirm different parcel heights and leave unfamilia
   assert.equal((await h.board.readState()).parcelPresent, null);
   h.frames(3, "CLOSED", "READY", 1700);
   assert.equal((await h.board.readState()).parcelPresent, null);
+});
+
+test("only the designated owner can unlock outside the parcel workflow and silence the physical buzzer", async t => {
+  const h = fixture();
+  h.raw("PG_CAPS_V1 mute=1");
+  const password = "owner-control-test-password";
+  const passwordHash = await bcrypt.hash(password, 4);
+  const people = await Promise.all(["owner", "other"].map(fullName => prisma.resident.create({
+    data: { email: `${randomUUID()}@example.test`, fullName, passwordHash },
+  })));
+  const [owner, other] = people;
+  const ids = people.map(person => person.id);
+  const app = createApp({ deviceAdapter: h.board, telegramSender: telegram, now: h.now,
+    boxOwnerResidentId: owner.id, sessionCookieSecure: false });
+  const server = createServer(app).listen(0, "127.0.0.1");
+  await once(server, "listening");
+  const address = server.address();
+  assert.ok(address && typeof address !== "string");
+  const base = "http://127.0.0.1:" + address.port + "/api";
+  t.after(async () => {
+    await new Promise<void>(resolve => server.close(() => resolve()));
+    await prisma.auditLog.deleteMany({ where: { actorResidentId: { in: ids } } });
+    await prisma.accessSession.deleteMany({ where: { residentId: { in: ids } } });
+    await prisma.parcel.deleteMany({ where: { residentId: { in: ids } } });
+    await prisma.residentSession.deleteMany({ where: { residentId: { in: ids } } });
+    await prisma.resident.deleteMany({ where: { id: { in: ids } } });
+  });
+  const login = async (email: string) => {
+    const response = await fetch(base + "/auth/login", { method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ email, password }) });
+    assert.equal(response.status, 200);
+    return response.headers.get("set-cookie")!.split(";", 1)[0];
+  };
+  const ownerCookie = await login(owner.email), otherCookie = await login(other.email);
+  const control = (cookie: string, action: "unlock" | "mute") =>
+    fetch(base + "/box-owner/" + action, { method: "POST", headers: { cookie } });
+  h.frames(3);
+  assert.equal((await control(otherCookie, "unlock")).status, 403);
+  assert.equal((await control(otherCookie, "mute")).status, 403);
+  assert.equal(h.writes(), 0);
+  assert.equal((await control(ownerCookie, "unlock")).status, 200);
+  assert.equal(h.writes(), 1);
+  assert.equal(h.board.activeCycleId, undefined);
+  assert.equal(await prisma.accessSession.count({ where: { residentId: owner.id } }), 0);
+
+  h.open();
+  h.frames(1, "OPEN", "DOOR_NOT_CLOSED", 0, "ON");
+  assert.equal((await control(ownerCookie, "mute")).status, 200);
+  assert.equal(h.mutes(), 1);
+  assert.equal((await h.board.readState()).buzzerState, "OFF");
+  h.frames(3);
+  const parcel = await prisma.parcel.create({ data: { trackingNumber: randomUUID(), senderName: "Test sender",
+    courierService: "Test courier", residentId: owner.id } });
+  await prisma.accessSession.create({ data: { parcelId: parcel.id, residentId: owner.id,
+    type: "COLLECTION", status: "ACTIVE", expiresAt: new Date(h.now().getTime() + 30_000) } });
+  assert.equal((await control(ownerCookie, "unlock")).status, 409);
+  assert.equal(h.writes(), 1);
 });
 
 test("Guardian JPEG to resident collection uses the real API and simulated serial, never COM", async t => {

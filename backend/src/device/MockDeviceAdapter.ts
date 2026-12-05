@@ -15,6 +15,8 @@ export class MockDeviceAdapter implements DeviceAdapter {
   private readonly now: () => Date;
   private readonly handledCommandIds = new Set<string>();
   private state: DeviceSnapshot;
+  private manualPulse: ReturnType<typeof setTimeout> | null = null;
+  private doorAlarmMuted = false;
 
   constructor(options: MockDeviceAdapterOptions = {}) {
     this.now = options.now ?? (() => new Date());
@@ -40,6 +42,7 @@ export class MockDeviceAdapter implements DeviceAdapter {
   }
 
   setState(state: Partial<DeviceSnapshot>): void {
+    if (state.doorState === "CLOSED") this.doorAlarmMuted = false;
     const reportedStateChanged = [
       "connectionStatus",
       "parcelPresent",
@@ -68,6 +71,7 @@ export class MockDeviceAdapter implements DeviceAdapter {
     if (this.handledCommandIds.has(command.commandId)) {
       return this.reject(command.commandId, "DUPLICATE");
     }
+    if (this.manualPulse && command.action === "UNLOCK") return this.reject(command.commandId, "DUPLICATE");
 
     if (command.expiresAt.getTime() <= this.now().getTime()) {
       return this.reject(command.commandId, "EXPIRED");
@@ -92,10 +96,26 @@ export class MockDeviceAdapter implements DeviceAdapter {
       case "RELOCK":
         this.state.lockState = "LOCKED";
         break;
+      case "MANUAL_UNLOCK":
+        if (this.state.doorState !== "CLOSED" || this.state.lockState !== "LOCKED" || this.manualPulse ||
+            this.state.parcelPresent === null || this.state.parcelPresent !== command.expectedParcelPresent) {
+          return this.reject(command.commandId, "INVALID_COMMAND");
+        }
+        this.state.lockState = "UNLOCKED";
+        this.manualPulse = setTimeout(() => {
+          this.manualPulse = null;
+          this.setState({ lockState: "LOCKED" });
+        }, 5000);
+        this.manualPulse.unref();
+        break;
       case "BUZZER_ON":
-        this.state.buzzerState = "ON";
+        if (!this.doorAlarmMuted) this.state.buzzerState = "ON";
         break;
       case "BUZZER_OFF":
+        this.state.buzzerState = "OFF";
+        break;
+      case "MUTE_DOOR_ALARM":
+        this.doorAlarmMuted = this.state.doorState === "OPEN";
         this.state.buzzerState = "OFF";
         break;
     }

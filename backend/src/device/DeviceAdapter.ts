@@ -22,7 +22,7 @@ export type DeviceSnapshot = {
   unlockReady?: boolean;
 };
 
-export type DeviceCommandAction = "UNLOCK" | "RELOCK" | "BUZZER_ON" | "BUZZER_OFF";
+export type DeviceCommandAction = "UNLOCK" | "MANUAL_UNLOCK" | "RELOCK" | "BUZZER_ON" | "BUZZER_OFF" | "MUTE_DOOR_ALARM";
 
 export type DeviceCommand = {
   commandId: string;
