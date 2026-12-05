@@ -1,5 +1,6 @@
 import { randomBytes } from "node:crypto";
-import { Router } from "express";
+import { Router, type Response } from "express";
+import multer from "multer";
 import { ParcelStatus, type PrismaClient } from "../generated/prisma/client.js";
 import { hasCurrentDeviceState, hasFreshCommandReadback, type DeviceAdapter } from "../device/DeviceAdapter.js";
 import { MockDeviceAdapter } from "../device/MockDeviceAdapter.js";
@@ -13,8 +14,21 @@ import {
   readAccessToken,
   recordAccessAudit,
 } from "../phase3/accessSession.js";
+import { decodeQrFromImageBuffer } from "../qr/qrDecoder.js";
 
 type MockEvent = "DOOR_OPEN" | "PARCEL_PRESENT" | "PARCEL_REMOVED" | "DOOR_CLOSED";
+
+type QrMetadata = {
+  qrDecoded: boolean;
+  format?: string;
+  rawPayload?: string;
+};
+
+type LiveDeliveryGrant = { sessionId: string; grantedAt: number };
+type LiveDeliveryDisplay = (LiveDeliveryGrant & { finishedAt?: number }) |
+  { rejectedAt: number; stage: "REJECTED" | "INCOMPLETE" };
+const liveResultDisplayMs = 20_000;
+const liveUnlockPulseMs = 5_000;
 
 export type CourierRouteOptions = {
   database: PrismaClient;
@@ -109,198 +123,447 @@ async function failSession(
   }
 }
 
+async function executeCourierDeliveryVerification(
+  options: CourierRouteOptions,
+  trackingNumber: string,
+  response: Response,
+  qrMeta?: QrMetadata,
+): Promise<LiveDeliveryGrant | undefined> {
+  const { database, deviceAdapter, telegramSender, now, accessSessionTtlMs } = options;
+
+  await expireAccessSessions(database, now(), deviceAdapter);
+  const parcel = await database.parcel.findUnique({ where: { trackingNumber } });
+  if (!parcel) {
+    await recordAccessAudit(database, {
+      eventType: "DELIVERY_VERIFICATION_REJECTED",
+      actorType: "COURIER",
+      details: JSON.stringify({
+        reason: "UNKNOWN_IDENTIFIER",
+        ...(qrMeta ? { qrDecoded: true, attemptedIdentifier: trackingNumber } : {}),
+      }),
+    });
+    sendApiError(response, 404, "PARCEL_NOT_FOUND", "This parcel identifier could not be verified.");
+    return;
+  }
+  if (parcel.status !== ParcelStatus.PENDING && parcel.status !== ParcelStatus.VERIFIED) {
+    await recordAccessAudit(database, {
+      eventType: "DELIVERY_VERIFICATION_REJECTED",
+      actorType: "COURIER",
+      parcelId: parcel.id,
+      residentId: parcel.residentId,
+      details: JSON.stringify({
+        reason: "INELIGIBLE_PARCEL",
+        status: parcel.status,
+        ...(qrMeta ? { qrDecoded: true } : {}),
+      }),
+    });
+    sendApiError(response, 409, "PARCEL_NOT_ELIGIBLE", "This parcel is not eligible for delivery access.");
+    return;
+  }
+  const parcelWaitingForCollection = await database.parcel.findFirst({
+    where: { status: ParcelStatus.READY_FOR_COLLECTION },
+    select: { id: true },
+  });
+  if (parcelWaitingForCollection) {
+    await recordAccessAudit(database, {
+      eventType: "DELIVERY_VERIFICATION_REJECTED",
+      actorType: "COURIER",
+      parcelId: parcel.id,
+      residentId: parcel.residentId,
+      details: JSON.stringify({
+        reason: "BOX_AWAITING_COLLECTION",
+        ...(qrMeta ? { qrDecoded: true } : {}),
+      }),
+    });
+    sendApiError(response, 409, "BOX_AWAITING_COLLECTION", "A parcel is still waiting for Resident collection.");
+    return;
+  }
+
+  const priorCompletedSession = await database.accessSession.findFirst({
+    where: { parcelId: parcel.id, type: "DELIVERY", status: "COMPLETED" },
+    select: { id: true },
+  });
+  if (priorCompletedSession) {
+    await recordAccessAudit(database, {
+      eventType: "DELIVERY_REPLAY_REJECTED",
+      actorType: "COURIER",
+      parcelId: parcel.id,
+      residentId: parcel.residentId,
+    });
+    sendApiError(response, 409, "DELIVERY_ALREADY_COMPLETED", "This parcel already has a completed delivery session.");
+    return;
+  }
+
+  const active = await database.accessSession.findFirst({ where: { status: "ACTIVE" }, select: { id: true } });
+  if (active) {
+    await recordAccessAudit(database, {
+      eventType: "DELIVERY_VERIFICATION_REJECTED",
+      actorType: "COURIER",
+      parcelId: parcel.id,
+      residentId: parcel.residentId,
+      details: JSON.stringify({
+        reason: "ACCESS_SESSION_ACTIVE",
+        ...(qrMeta ? { qrDecoded: true } : {}),
+      }),
+    });
+    sendApiError(response, 409, "ACCESS_SESSION_ACTIVE", "Another access session is already active.");
+    return;
+  }
+
+  const snapshot = await deviceAdapter.readState();
+  const box = assessBoxState(snapshot, false);
+    if (box.available && snapshot.unlockReady === false) {
+      sendApiError(response, 409, "BOX_NOT_READY", "Wait until the device reports that the lock is ready before requesting access.");
+      return;
+    }
+  if (!box.available) {
+    await recordAccessAudit(database, {
+      eventType: "DELIVERY_VERIFICATION_REJECTED",
+      actorType: "COURIER",
+      parcelId: parcel.id,
+      residentId: parcel.residentId,
+      details: JSON.stringify({
+        reason: box.state,
+        ...(qrMeta ? { qrDecoded: true } : {}),
+      }),
+    });
+    if (box.state === "OCCUPIED") {
+      sendApiError(response, 409, "BOX_OCCUPIED", "The box is occupied. Delivery access is unavailable.");
+    } else if (box.state === "UNAVAILABLE") {
+      sendApiError(response, 409, "BOX_UNAVAILABLE", "The box is not closed and locked, so delivery access is unavailable.");
+    } else {
+      sendApiError(response, 503, "BOX_STATE_UNKNOWN", "The box state cannot be confirmed, so new access is temporarily blocked.");
+    }
+    return;
+  }
+
+  const token = randomBytes(32).toString("base64url");
+  const createdAt = now();
+  const expiresAt = new Date(createdAt.getTime() + accessSessionTtlMs);
+  let session;
+  try {
+    session = await database.$transaction(async (transaction) => {
+      const currentParcel = await transaction.parcel.findUnique({ where: { id: parcel.id } });
+      if (!currentParcel || (currentParcel.status !== ParcelStatus.PENDING && currentParcel.status !== ParcelStatus.VERIFIED)) {
+        throw new Error("PARCEL_NOT_ELIGIBLE");
+      }
+      const waitingForCollection = await transaction.parcel.findFirst({ where: { status: ParcelStatus.READY_FOR_COLLECTION }, select: { id: true } });
+      if (waitingForCollection) throw new Error("BOX_AWAITING_COLLECTION");
+      const activeSession = await transaction.accessSession.findFirst({ where: { status: "ACTIVE" }, select: { id: true } });
+      if (activeSession) throw new Error("ACCESS_SESSION_ACTIVE");
+      const completed = await transaction.accessSession.findFirst({
+        where: { parcelId: parcel.id, type: "DELIVERY", status: "COMPLETED" }, select: { id: true },
+      });
+      if (completed) throw new Error("DELIVERY_ALREADY_COMPLETED");
+
+      if (currentParcel.status === ParcelStatus.PENDING) {
+        const changed = await transaction.parcel.updateMany({
+          where: { id: parcel.id, status: ParcelStatus.PENDING },
+          data: { status: ParcelStatus.VERIFIED },
+        });
+        if (changed.count !== 1) throw new Error("PARCEL_NOT_ELIGIBLE");
+        await transaction.parcelStatusHistory.create({
+          data: {
+            parcelId: parcel.id,
+            status: ParcelStatus.VERIFIED,
+            changedAt: createdAt,
+            note: qrMeta ? "QR image verified for delivery." : "Controlled delivery identifier verified.",
+          },
+        });
+      }
+
+      const created = await transaction.accessSession.create({
+        data: {
+          parcelId: parcel.id,
+          type: "DELIVERY",
+          status: "ACTIVE",
+          tokenHash: hashAccessToken(token),
+          createdAt,
+          expiresAt,
+        },
+      });
+      await transaction.auditLog.createMany({
+        data: [
+          {
+            eventType: "DELIVERY_VERIFICATION_SUCCEEDED",
+            actorType: "COURIER",
+            parcelId: parcel.id,
+            actorResidentId: parcel.residentId,
+            accessSessionId: created.id,
+            details: qrMeta ? JSON.stringify({ method: "QR_IMAGE", format: qrMeta.format }) : JSON.stringify({ method: "IDENTIFIER" }),
+          },
+          {
+            eventType: "ACCESS_SESSION_CREATED",
+            actorType: "COURIER",
+            parcelId: parcel.id,
+            actorResidentId: parcel.residentId,
+            accessSessionId: created.id,
+            details: JSON.stringify({ type: "DELIVERY", expiresAt, method: qrMeta ? "QR_IMAGE" : "IDENTIFIER" }),
+          },
+        ],
+      });
+      if (currentParcel.status === ParcelStatus.PENDING) {
+        await transaction.notification.create({
+          data: {
+            residentId: parcel.residentId,
+            parcelId: parcel.id,
+            channel: "WEBSITE",
+            category: "DELIVERY",
+            status: "SENT",
+            title: "Delivery verified",
+            message: `A temporary delivery session was verified for parcel ${parcel.trackingNumber}.`,
+            createdAt,
+            sentAt: createdAt,
+          },
+        });
+      }
+      return created;
+    });
+  } catch (error) {
+    if (isUniqueConstraintError(error) || (error instanceof Error && error.message === "ACCESS_SESSION_ACTIVE")) {
+      sendApiError(response, 409, "ACCESS_SESSION_ACTIVE", "Another access session is already active.");
+      return;
+    }
+    if (error instanceof Error && error.message === "BOX_AWAITING_COLLECTION") {
+      sendApiError(response, 409, "BOX_AWAITING_COLLECTION", "A parcel is still waiting for Resident collection.");
+      return;
+    }
+    if (error instanceof Error && error.message === "DELIVERY_ALREADY_COMPLETED") {
+      sendApiError(response, 409, "DELIVERY_ALREADY_COMPLETED", "This parcel already has a completed delivery session.");
+      return;
+    }
+    if (error instanceof Error && error.message === "PARCEL_NOT_ELIGIBLE") {
+      sendApiError(response, 409, "PARCEL_NOT_ELIGIBLE", "This parcel is not eligible for delivery access.");
+      return;
+    }
+    throw error;
+  }
+
+  const unlock = await executeDeviceCommand(deviceAdapter, session, "UNLOCK", now(), false);
+  const unlockedState = deviceAdapter.acknowledgedUnlock?.(unlock.commandId) ?? await deviceAdapter.readState();
+  const unlockConfirmed = hasFreshCommandReadback(unlockedState, unlock) &&
+    unlockedState.lockState === "UNLOCKED" && unlockedState.doorState === "CLOSED" && unlockedState.parcelPresent === false;
+  if (!unlockConfirmed) {
+    if (hasCurrentDeviceState(unlockedState) && unlockedState.doorState === "CLOSED" && unlockedState.lockState === "UNLOCKED") {
+      await executeDeviceCommand(deviceAdapter, session, "RELOCK", now()).catch(() => undefined);
+    }
+    await failSession(database, telegramSender, now, { id: session.id, parcelId: parcel.id, residentId: parcel.residentId, status: "ACTIVE", trackingNumber: parcel.trackingNumber }, "UNLOCK_FAILED");
+    sendApiError(response, 503, "UNLOCK_FAILED", "The box did not acknowledge the unlock request. The parcel remains VERIFIED and may be retried when the box is available.");
+    return;
+  }
+  await recordAccessAudit(database, {
+    eventType: "BOX_UNLOCK_COMMAND_ACKNOWLEDGED",
+    actorType: "DEVICE",
+    parcelId: parcel.id,
+    residentId: parcel.residentId,
+    accessSessionId: session.id,
+    details: JSON.stringify({ source: unlockedState.source }),
+  });
+
+  response.status(201).json({
+    delivery: { trackingNumber: parcel.trackingNumber },
+    session: { ...sessionView(session), accessToken: token },
+    box: { state: "UNLOCKED", source: unlockedState.source },
+    ...(qrMeta ? { qr: { decoded: true, format: qrMeta.format } } : {}),
+  });
+  return { sessionId: session.id, grantedAt: (unlock.acknowledgedAt ?? now()).getTime() };
+}
+
 export function createCourierRouter(options: CourierRouteOptions): Router {
-  const { database, deviceAdapter, mockDeviceAdapter, telegramSender, now, accessSessionTtlMs, allowMockDeviceEvents } = options;
+  const {
+    database,
+    deviceAdapter,
+    mockDeviceAdapter,
+    telegramSender,
+    now,
+    accessSessionTtlMs,
+    allowMockDeviceEvents,
+  } = options;
   const router = Router();
+  let liveDisplay: LiveDeliveryDisplay | null = null;
+  const upload = multer({
+    storage: multer.memoryStorage(),
+    limits: { fileSize: 10 * 1024 * 1024 },
+  });
 
   router.post("/verify", async (request, response) => {
     const body: unknown = request.body;
-    const trackingNumber = isRecord(body) && typeof body.trackingNumber === "string" ? body.trackingNumber.trim() : "";
+    let trackingNumber = isRecord(body) && typeof body.trackingNumber === "string" ? body.trackingNumber.trim() : "";
+    let qrMeta: QrMetadata | undefined;
+
+    // Optional: allow base64 image in JSON body as an alternative input format
+    if (!trackingNumber && isRecord(body)) {
+      const base64Candidate =
+        typeof body.imageBase64 === "string"
+          ? body.imageBase64
+          : typeof body.image === "string"
+            ? body.image
+            : null;
+      if (base64Candidate) {
+        const cleanBase64 = base64Candidate.includes(",") ? base64Candidate.split(",")[1]! : base64Candidate;
+        try {
+          const buf = Buffer.from(cleanBase64, "base64");
+          const decodeResult = decodeQrFromImageBuffer(buf);
+          if (!decodeResult.success) {
+            await recordAccessAudit(database, {
+              eventType: "DELIVERY_VERIFICATION_REJECTED",
+              actorType: "COURIER",
+              details: JSON.stringify({ reason: decodeResult.error }),
+            });
+            if (decodeResult.error === "QR_NOT_DETECTED") {
+              sendApiError(response, 422, "QR_NOT_DETECTED", decodeResult.message);
+            } else {
+              sendApiError(response, 400, "BAD_REQUEST", decodeResult.message);
+            }
+            return;
+          }
+          trackingNumber = decodeResult.trackingNumber;
+          qrMeta = { qrDecoded: true, format: decodeResult.format, rawPayload: decodeResult.rawPayload };
+        } catch {
+          sendApiError(response, 400, "BAD_REQUEST", "Failed to parse base64 image data.");
+          return;
+        }
+      }
+    }
+
+    if (deviceAdapter.source === "DEVICE" && !qrMeta) {
+      sendApiError(response, 400, "QR_IMAGE_REQUIRED", "Scan the parcel QR at the Guardian Box.");
+      return;
+    }
     if (!trackingNumber || trackingNumber.length > 128) {
       sendApiError(response, 400, "INVALID_IDENTIFIER", "Enter a valid parcel identifier.");
       return;
     }
 
-    await expireAccessSessions(database, now(), deviceAdapter);
-    const parcel = await database.parcel.findUnique({ where: { trackingNumber } });
-    if (!parcel) {
-      await recordAccessAudit(database, { eventType: "DELIVERY_VERIFICATION_REJECTED", actorType: "COURIER", details: JSON.stringify({ reason: "UNKNOWN_IDENTIFIER" }) });
-      sendApiError(response, 404, "PARCEL_NOT_FOUND", "This parcel identifier could not be verified.");
+    await executeCourierDeliveryVerification(options, trackingNumber, response, qrMeta);
+  });
+
+  router.get("/device-mode", (_request, response) => {
+    response.json({ mode: deviceAdapter.source });
+  });
+
+  router.get("/live-display", async (_request, response) => {
+    response.set("Cache-Control", "no-store");
+    if (deviceAdapter.source !== "DEVICE") {
+      sendApiError(response, 404, "LIVE_DISPLAY_DISABLED", "The physical Courier display is unavailable in this mode.");
       return;
     }
-    if (parcel.status !== ParcelStatus.PENDING && parcel.status !== ParcelStatus.VERIFIED) {
-      await recordAccessAudit(database, {
-        eventType: "DELIVERY_VERIFICATION_REJECTED", actorType: "COURIER", parcelId: parcel.id,
-        residentId: parcel.residentId, details: JSON.stringify({ reason: "INELIGIBLE_PARCEL", status: parcel.status }),
-      });
-      sendApiError(response, 409, "PARCEL_NOT_ELIGIBLE", "This parcel is not eligible for delivery access.");
+    const display = liveDisplay;
+    const time = now().getTime();
+    if (!display) { response.json({ stage: "SCAN" }); return; }
+    if ("rejectedAt" in display) {
+      response.json({ stage: time - display.rejectedAt < liveResultDisplayMs ? display.stage : "SCAN" });
       return;
     }
-    const parcelWaitingForCollection = await database.parcel.findFirst({
-      where: { status: ParcelStatus.READY_FOR_COLLECTION },
-      select: { id: true },
-    });
-    if (parcelWaitingForCollection) {
+
+    const session = await database.accessSession.findUnique({ where: { id: display.sessionId }, select: {
+      status: true, expiresAt: true, completedAt: true, doorOpenedAt: true, doorClosedAt: true,
+    } });
+    if (!session) { response.json({ stage: "SCAN" }); return; }
+    if (session.status === "ACTIVE" && session.expiresAt.getTime() > time) {
+      if (session.doorClosedAt) response.json({ stage: "CHECKING" });
+      else if (session.doorOpenedAt) response.json({ stage: "DEPOSIT" });
+      else response.json({ stage: time - display.grantedAt < liveUnlockPulseMs ? "OPEN" : "INCOMPLETE" });
+      return;
+    }
+    display.finishedAt ??= session.completedAt?.getTime() ?? time;
+    const stage = session.status === "COMPLETED" ? "COMPLETE" : "INCOMPLETE";
+    response.json({ stage: time - display.finishedAt < liveResultDisplayMs ? stage : "SCAN" });
+  });
+
+  router.post("/verify-qr", upload.any(), async (request, response) => {
+    if (request.header("x-guardian-camera") === "1" && deviceAdapter.source !== "DEVICE") {
+      sendApiError(response, 409, "PHYSICAL_MODE_REQUIRED", "Start the backend in physical Guardian mode.");
+      return;
+    }
+    let imageBuffer: Buffer | null = null;
+
+    // 1. Files uploaded via multipart/form-data
+    const reqWithFiles = request as unknown as { files?: multer.File[]; file?: multer.File };
+    if (Array.isArray(reqWithFiles.files) && reqWithFiles.files.length > 0 && reqWithFiles.files[0]?.buffer && reqWithFiles.files[0].buffer.length > 0) {
+      imageBuffer = reqWithFiles.files[0].buffer;
+    } else if (reqWithFiles.file?.buffer && reqWithFiles.file.buffer.length > 0) {
+      imageBuffer = reqWithFiles.file.buffer;
+    } else if (Buffer.isBuffer(request.body) && request.body.length > 0) {
+      // 2. Raw binary buffer (image/jpeg, image/png, application/octet-stream)
+      imageBuffer = request.body;
+    } else if (isRecord(request.body)) {
+      // 3. JSON body with base64 string
+      const base64Candidate =
+        typeof request.body.imageBase64 === "string"
+          ? request.body.imageBase64
+          : typeof request.body.image === "string"
+            ? request.body.image
+            : typeof request.body.qrImage === "string"
+              ? request.body.qrImage
+              : null;
+      if (base64Candidate) {
+        const cleanBase64 = base64Candidate.includes(",") ? base64Candidate.split(",")[1]! : base64Candidate;
+        try {
+          const buf = Buffer.from(cleanBase64, "base64");
+          if (buf.length > 0) imageBuffer = buf;
+        } catch {
+          // Handled below
+        }
+      }
+    }
+
+    if (!imageBuffer || imageBuffer.length === 0) {
       await recordAccessAudit(database, {
         eventType: "DELIVERY_VERIFICATION_REJECTED",
         actorType: "COURIER",
-        parcelId: parcel.id,
-        residentId: parcel.residentId,
-        details: JSON.stringify({ reason: "BOX_AWAITING_COLLECTION" }),
+        details: JSON.stringify({ reason: "NO_IMAGE_PROVIDED" }),
       });
-      sendApiError(response, 409, "BOX_AWAITING_COLLECTION", "A parcel is still waiting for Resident collection.");
+      sendApiError(response, 400, "BAD_REQUEST", "No valid image buffer or file was provided.");
       return;
     }
 
-    const priorCompletedSession = await database.accessSession.findFirst({
-      where: { parcelId: parcel.id, type: "DELIVERY", status: "COMPLETED" },
-      select: { id: true },
-    });
-    if (priorCompletedSession) {
-      await recordAccessAudit(database, { eventType: "DELIVERY_REPLAY_REJECTED", actorType: "COURIER", parcelId: parcel.id, residentId: parcel.residentId });
-      sendApiError(response, 409, "DELIVERY_ALREADY_COMPLETED", "This parcel already has a completed delivery session.");
-      return;
-    }
-
-    const active = await database.accessSession.findFirst({ where: { status: "ACTIVE" }, select: { id: true } });
-    if (active) {
+    const decodeResult = decodeQrFromImageBuffer(imageBuffer);
+    if (!decodeResult.success) {
       await recordAccessAudit(database, {
         eventType: "DELIVERY_VERIFICATION_REJECTED",
         actorType: "COURIER",
-        parcelId: parcel.id,
-        residentId: parcel.residentId,
-        details: JSON.stringify({ reason: "ACCESS_SESSION_ACTIVE" }),
+        details: JSON.stringify({ reason: decodeResult.error }),
       });
-      sendApiError(response, 409, "ACCESS_SESSION_ACTIVE", "Another access session is already active.");
-      return;
-    }
-
-    const snapshot = await deviceAdapter.readState();
-    const box = assessBoxState(snapshot, false);
-    if (!box.available) {
-      await recordAccessAudit(database, {
-        eventType: "DELIVERY_VERIFICATION_REJECTED", actorType: "COURIER", parcelId: parcel.id,
-        residentId: parcel.residentId, details: JSON.stringify({ reason: box.state }),
-      });
-      if (box.state === "OCCUPIED") {
-        sendApiError(response, 409, "BOX_OCCUPIED", "The box is occupied. Delivery access is unavailable.");
-      } else if (box.state === "UNAVAILABLE") {
-        sendApiError(response, 409, "BOX_UNAVAILABLE", "The box is not closed and locked, so delivery access is unavailable.");
+      if (decodeResult.error === "QR_NOT_DETECTED") {
+        sendApiError(response, 422, "QR_NOT_DETECTED", decodeResult.message);
+      } else if (decodeResult.error === "INVALID_IMAGE_FORMAT" || decodeResult.error === "EMPTY_PAYLOAD") {
+        sendApiError(response, 400, "BAD_REQUEST", decodeResult.message);
       } else {
-        sendApiError(response, 503, "BOX_STATE_UNKNOWN", "The box state cannot be confirmed, so new access is temporarily blocked.");
+        sendApiError(response, 400, decodeResult.error, decodeResult.message);
       }
       return;
     }
 
-    const token = randomBytes(32).toString("base64url");
-    const createdAt = now();
-    const expiresAt = new Date(createdAt.getTime() + accessSessionTtlMs);
-    let session;
-    try {
-      session = await database.$transaction(async (transaction) => {
-        const currentParcel = await transaction.parcel.findUnique({ where: { id: parcel.id } });
-        if (!currentParcel || (currentParcel.status !== ParcelStatus.PENDING && currentParcel.status !== ParcelStatus.VERIFIED)) {
-          throw new Error("PARCEL_NOT_ELIGIBLE");
-        }
-        const waitingForCollection = await transaction.parcel.findFirst({ where: { status: ParcelStatus.READY_FOR_COLLECTION }, select: { id: true } });
-        if (waitingForCollection) throw new Error("BOX_AWAITING_COLLECTION");
-        const activeSession = await transaction.accessSession.findFirst({ where: { status: "ACTIVE" }, select: { id: true } });
-        if (activeSession) throw new Error("ACCESS_SESSION_ACTIVE");
-        const completed = await transaction.accessSession.findFirst({
-          where: { parcelId: parcel.id, type: "DELIVERY", status: "COMPLETED" }, select: { id: true },
-        });
-        if (completed) throw new Error("DELIVERY_ALREADY_COMPLETED");
-
-        if (currentParcel.status === ParcelStatus.PENDING) {
-          const changed = await transaction.parcel.updateMany({
-            where: { id: parcel.id, status: ParcelStatus.PENDING },
-            data: { status: ParcelStatus.VERIFIED },
-          });
-          if (changed.count !== 1) throw new Error("PARCEL_NOT_ELIGIBLE");
-          await transaction.parcelStatusHistory.create({
-            data: { parcelId: parcel.id, status: ParcelStatus.VERIFIED, changedAt: createdAt, note: "Controlled delivery identifier verified." },
-          });
-        }
-
-        const created = await transaction.accessSession.create({
-          data: {
-            parcelId: parcel.id,
-            type: "DELIVERY",
-            status: "ACTIVE",
-            tokenHash: hashAccessToken(token),
-            createdAt,
-            expiresAt,
-          },
-        });
-        await transaction.auditLog.createMany({
-          data: [
-            { eventType: "DELIVERY_VERIFICATION_SUCCEEDED", actorType: "COURIER", parcelId: parcel.id, actorResidentId: parcel.residentId, accessSessionId: created.id },
-            { eventType: "ACCESS_SESSION_CREATED", actorType: "COURIER", parcelId: parcel.id, actorResidentId: parcel.residentId, accessSessionId: created.id, details: JSON.stringify({ type: "DELIVERY", expiresAt }) },
-          ],
-        });
-        if (currentParcel.status === ParcelStatus.PENDING) {
-          await transaction.notification.create({
-            data: {
-              residentId: parcel.residentId,
-              parcelId: parcel.id,
-              channel: "WEBSITE",
-              category: "DELIVERY",
-              status: "SENT",
-              title: "Delivery verified",
-              message: `A temporary delivery session was verified for parcel ${parcel.trackingNumber}.`,
-              createdAt,
-              sentAt: createdAt,
-            },
-          });
-        }
-        return created;
-      });
-    } catch (error) {
-      if (isUniqueConstraintError(error) || (error instanceof Error && error.message === "ACCESS_SESSION_ACTIVE")) {
-        sendApiError(response, 409, "ACCESS_SESSION_ACTIVE", "Another access session is already active.");
-        return;
-      }
-      if (error instanceof Error && error.message === "BOX_AWAITING_COLLECTION") {
-        sendApiError(response, 409, "BOX_AWAITING_COLLECTION", "A parcel is still waiting for Resident collection.");
-        return;
-      }
-      if (error instanceof Error && error.message === "DELIVERY_ALREADY_COMPLETED") {
-        sendApiError(response, 409, "DELIVERY_ALREADY_COMPLETED", "This parcel already has a completed delivery session.");
-        return;
-      }
-      if (error instanceof Error && error.message === "PARCEL_NOT_ELIGIBLE") {
-        sendApiError(response, 409, "PARCEL_NOT_ELIGIBLE", "This parcel is not eligible for delivery access.");
-        return;
-      }
-      throw error;
-    }
-
-    const unlock = await executeDeviceCommand(deviceAdapter, session, "UNLOCK", now());
-    const unlockedState = await deviceAdapter.readState();
-    const unlockConfirmed = hasFreshCommandReadback(unlockedState, unlock) &&
-      unlockedState.lockState === "UNLOCKED" && unlockedState.doorState === "CLOSED" && unlockedState.parcelPresent === false;
-    if (!unlockConfirmed) {
-      if (hasCurrentDeviceState(unlockedState) && unlockedState.doorState === "CLOSED" && unlockedState.lockState === "UNLOCKED") {
-        await executeDeviceCommand(deviceAdapter, session, "RELOCK", now()).catch(() => undefined);
-      }
-      await failSession(database, telegramSender, now, { id: session.id, parcelId: parcel.id, residentId: parcel.residentId, status: "ACTIVE", trackingNumber: parcel.trackingNumber }, "UNLOCK_FAILED");
-      sendApiError(response, 503, "UNLOCK_FAILED", "The box did not acknowledge the unlock request. The parcel remains VERIFIED and may be retried when the box is available.");
+    if (!decodeResult.trackingNumber || decodeResult.trackingNumber.length > 128) {
+      sendApiError(response, 400, "INVALID_IDENTIFIER", "Enter a valid parcel identifier.");
       return;
     }
-    await recordAccessAudit(database, {
-      eventType: "BOX_UNLOCK_COMMAND_ACKNOWLEDGED",
-      actorType: "DEVICE",
-      parcelId: parcel.id,
-      residentId: parcel.residentId,
-      accessSessionId: session.id,
-      details: JSON.stringify({ source: unlockedState.source }),
+    const grant = await executeCourierDeliveryVerification(options, decodeResult.trackingNumber, response, {
+      qrDecoded: true,
+      format: decodeResult.format,
+      rawPayload: decodeResult.rawPayload,
     });
+    if (deviceAdapter.source === "DEVICE" && request.header("x-guardian-camera") === "1") {
+      // The shared box display carries progress only. Session tokens stay with the requesting client.
+      if (grant) liveDisplay = grant;
+      else if (!liveDisplay || "rejectedAt" in liveDisplay || liveDisplay.finishedAt !== undefined) {
+        liveDisplay = { rejectedAt: now().getTime(), stage: response.statusCode >= 500 ? "INCOMPLETE" : "REJECTED" };
+      }
+    }
+  });
 
-    response.status(201).json({
-      delivery: { trackingNumber: parcel.trackingNumber },
-      session: { ...sessionView(session), accessToken: token },
-      box: { state: "UNLOCKED", source: unlockedState.source },
-    });
+  router.get("/session", async (request, response) => {
+    response.set("Cache-Control", "no-store");
+    const token = readAccessToken(request.header("x-access-session-token"));
+    const session = token ? await database.accessSession.findUnique({ where: { tokenHash: hashAccessToken(token) },
+      include: { parcel: { select: { status: true } } } }) : null;
+    if (!session || session.type !== "DELIVERY" || session.expiresAt <= now()) {
+      sendApiError(response, 404, "DELIVERY_SESSION_NOT_FOUND", "Delivery session not found or expired.");
+      return;
+    }
+    response.json({ status: session.status, doorOpened: !!session.doorOpenedAt, doorClosed: !!session.doorClosedAt,
+      parcelStatus: session.parcel.status });
   });
 
   router.post("/session/events", async (request, response) => {

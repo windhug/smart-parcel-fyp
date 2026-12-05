@@ -1,12 +1,13 @@
 import { useState, type FormEvent } from "react"
 import type { ParcelInput } from "../phase2/useResidentApp"
+import type { ApiError } from "../phase2/apiRequest"
 import { Button, Field, PageHeading } from "./common"
 
 export default function ParcelForm({
   onSubmit,
   onCancel,
 }: {
-  onSubmit: (input: ParcelInput) => Promise<void>
+  onSubmit: (input: ParcelInput) => Promise<ApiError | undefined>
   onCancel: () => void
 }) {
   const [trackingNumber, setTrackingNumber] = useState("")
@@ -16,12 +17,15 @@ export default function ParcelForm({
   const [expectedDeliveryAt, setExpectedDeliveryAt] = useState("")
   const [comments, setComments] = useState("")
   const [submitting, setSubmitting] = useState(false)
+  const [trackingError, setTrackingError] = useState("")
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
+    const form = event.currentTarget
+    setTrackingError("")
     setSubmitting(true)
     try {
-      await onSubmit({
+      const failure = await onSubmit({
         trackingNumber,
         senderName,
         courierService,
@@ -29,6 +33,12 @@ export default function ParcelForm({
         expectedDeliveryAt: expectedDeliveryAt || null,
         comments: comments.trim() || null,
       })
+      const input = form.elements.namedItem("trackingNumber") as HTMLInputElement | null
+      if (form.isConnected && input?.value.trim() === trackingNumber.trim() &&
+        failure?.status === 409 && failure.code === "TRACKING_NUMBER_ALREADY_USED") {
+        setTrackingError(failure.message)
+        input.focus()
+      }
     } finally {
       setSubmitting(false)
     }
@@ -45,13 +55,15 @@ export default function ParcelForm({
           <Field
             label="Tracking number"
             hint="Must be unique, including parcels already collected."
+            error={trackingError}
           >
             <input
               className="field-input mono"
+              name="trackingNumber"
               required
               maxLength={128}
               value={trackingNumber}
-              onChange={(event) => setTrackingNumber(event.target.value)}
+              onChange={(event) => { setTrackingNumber(event.target.value); setTrackingError("") }}
             />
           </Field>
           <Field label="Sender name">

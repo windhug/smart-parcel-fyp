@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from "react"
+import { useEffect, useRef, useState, type FormEvent } from "react"
 import type { DeviceState } from "../phase2/api"
 import {
   Alert,
@@ -8,12 +8,74 @@ import {
   StatusBadge,
   formatDate,
 } from "../ui/common"
-import { courierApi, Phase3ApiError, type CourierSession } from "./api"
+import { courierApi, Phase3ApiError, type CourierSession, type LiveDeliveryStage } from "./api"
 import useSessionExpired from "../ui/useSessionExpired"
 
 type Step = "verify" | "door" | "presence" | "close" | "complete"
 
+const liveInstructions = {
+  SCAN: ["Scan the parcel QR", "Keep the whole QR code in front of the box camera."],
+  REJECTED: ["Delivery access was not granted", "Check the parcel label and ask the Resident to confirm registration and box availability."],
+  OPEN: ["Open the box now", "The box granted access. Open the door during the five-second unlock pulse."],
+  DEPOSIT: ["Place the parcel inside", "Place it beneath the sensor, then close the door by hand."],
+  CHECKING: ["Checking the deposit", "Keep the door closed while the box checks for the parcel."],
+  COMPLETE: ["Delivery complete", "The parcel is ready for the Resident to collect."],
+  INCOMPLETE: ["Delivery was not confirmed", "Close the door if it is open and contact the Resident before trying again."],
+  UNAVAILABLE: ["Waiting for the box status", "If the door is open, close it by hand. Check the box connection before continuing."],
+} satisfies Record<LiveDeliveryStage | "UNAVAILABLE", [string, string]>
+
+function CourierHeader({ showSignIn }: { showSignIn: boolean }) {
+  return (
+    <header className="brand-masthead courier-header">
+      <div className="courier-header-inner">
+        <Brand caption="Courier delivery" />
+        {showSignIn && <a href="/" className="text-link">Resident sign in</a>}
+      </div>
+    </header>
+  )
+}
+
+function LiveCourierInstructions() {
+  const [stage, setStage] = useState<LiveDeliveryStage | "UNAVAILABLE">("UNAVAILABLE")
+  useEffect(() => {
+    const controller = new AbortController()
+    let next: number | undefined
+    async function poll() {
+      try {
+        const status = await courierApi.liveDisplay(controller.signal)
+        if (!controller.signal.aborted) setStage(status.stage)
+      } catch {
+        if (!controller.signal.aborted) setStage("UNAVAILABLE")
+      } finally {
+        if (!controller.signal.aborted) next = window.setTimeout(poll, 500)
+      }
+    }
+    void poll()
+    return () => {
+      controller.abort()
+      window.clearTimeout(next)
+    }
+  }, [])
+  const [title, instruction] = liveInstructions[stage]
+
+  return (
+    <>
+      <div role="status" aria-atomic="true">
+        <h1>{title}</h1>
+        <p className="courier-instruction">{instruction}</p>
+      </div>
+      {stage === "SCAN" && (
+        <p className="courier-scan-tip">
+          <strong>Label reflecting sunlight?</strong> Shade it or tilt it slightly. Keep the code visible.
+        </p>
+      )}
+    </>
+  )
+}
+
 export default function CourierDeliveryApp() {
+  const [deviceMode, setDeviceMode] = useState<DeviceState["source"] | null>(null)
+  const rehearsal = deviceMode === "MOCK" && new URLSearchParams(window.location.search).get("rehearsal") === "1"
   const [trackingNumber, setTrackingNumber] = useState("")
   const [session, setSession] = useState<CourierSession | null>(null)
   const [source, setSource] = useState<DeviceState["source"]>("NOT_CONFIGURED")
@@ -23,12 +85,30 @@ export default function CourierDeliveryApp() {
   const [errorCode, setErrorCode] = useState("")
   const [sessionEnded, setSessionEnded] = useState(false)
   const [sessionInactive, setSessionInactive] = useState(false)
+  const titleRef = useRef<HTMLHeadingElement>(null)
   const expired = useSessionExpired(step === "complete" ? undefined : session?.expiresAt)
   const accessExpired = expired || sessionInactive
   const responseUnconfirmed = ["BACKEND_UNAVAILABLE", "INVALID_RESPONSE", "INTERNAL_ERROR"].includes(errorCode)
+  useEffect(() => {
+    if (step !== "verify") titleRef.current?.focus()
+  }, [step, accessExpired, sessionEnded])
+
+  useEffect(() => {
+    let active = true
+    void courierApi.deviceMode().then(({ mode }) => {
+      if (active) setDeviceMode(mode)
+    }).catch(() => {
+      if (active) setDeviceMode("NOT_CONFIGURED")
+    })
+    return () => { active = false }
+  }, [])
 
   async function verify(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
+    await submitVerification(() => courierApi.verify(trackingNumber.trim()))
+  }
+
+  async function submitVerification(run: () => ReturnType<typeof courierApi.verify>) {
     if (busy) return
     setBusy(true)
     setError("")
@@ -36,7 +116,7 @@ export default function CourierDeliveryApp() {
     setSessionEnded(false)
     setSessionInactive(false)
     try {
-      const result = await courierApi.verify(trackingNumber.trim())
+      const result = await run()
       setSession(result.session)
       setTrackingNumber(result.delivery.trackingNumber)
       setSource(result.box.source)
@@ -68,7 +148,7 @@ export default function CourierDeliveryApp() {
       if (event === "DOOR_OPEN") setStep("presence")
       if (event === "PARCEL_PRESENT") setStep("close")
       if (event === "DOOR_CLOSED") {
-        if (result.completed && result.parcelStatus === "READY_FOR_COLLECTION")
+        if (result.completed === true && result.parcelStatus === "READY_FOR_COLLECTION")
           setStep("complete")
         else setError("Delivery completion was not confirmed.")
       }
@@ -124,7 +204,7 @@ export default function CourierDeliveryApp() {
     },
     close: {
       title: "Close the box door",
-      detail: "Close the door manually. The system then requests relocking.",
+      detail: "Close it by hand. Wait for delivery confirmation.",
       event: "DOOR_CLOSED" as const,
       button: "Simulate manual door closing",
     },
@@ -133,42 +213,61 @@ export default function CourierDeliveryApp() {
     step === "door" || step === "presence" || step === "close"
       ? actions[step]
       : null
+  const returnToVerification = sessionEnded || (accessExpired && step === "door")
+  const confirmingDelivery = busy && step === "close" && !accessExpired
+  const title =
+    step === "complete" ? "Delivery complete"
+      : step === "verify" ? "Courier delivery"
+        : returnToVerification ? "Delivery not completed"
+          : accessExpired ? "Close the box door"
+            : action?.title
+
+  if (deviceMode === null || deviceMode === "DEVICE") return (
+    <main className="courier-page">
+      <CourierHeader showSignIn />
+      <div className="courier-wrap">
+        <section className="panel courier-card">
+          {deviceMode === null ? (
+            <h1 role="status">Loading delivery mode…</h1>
+          ) : <LiveCourierInstructions />}
+        </section>
+      </div>
+    </main>
+  )
 
   return (
     <main className="courier-page">
+      <CourierHeader showSignIn={step === "verify"} />
       <div className="courier-wrap">
-        <header className="courier-header">
-          <Brand caption="Temporary delivery" />
-          {step === "verify" && (
-            <a href="/" className="text-link">
-              Resident sign in
-            </a>
-          )}
-        </header>
-        <div className="courier-progress" aria-label="Delivery progress">
-          {stages.map((label, index) => (
-            <div
-              key={label}
-              className={`courier-stage ${
-                index < stage ? "is-done" : index === stage ? "is-active" : ""
-              }`}
-              aria-current={index === stage ? "step" : undefined}
-            >
-              <span>0{index + 1}</span>
-              {label}
-            </div>
-          ))}
-        </div>
         <section className="panel courier-card">
-          <h1>
-            {step === "complete" ? "Delivery complete" : "Courier delivery"}
-          </h1>
+          <div className="courier-title">
+            {step === "complete" && (
+              <svg className="delivery-check" width="38" height="38" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+                <path d="m5 12 4 4L19 6" pathLength="1" />
+              </svg>
+            )}
+            <h1 ref={titleRef} tabIndex={-1}>{title}</h1>
+          </div>
           {step === "verify" ? (
             <>
-              <p className="mt-2 text-[13px] text-muted">
+              <p className="courier-instruction">
                 Enter the parcel identifier to request temporary delivery
                 access.
               </p>
+              {rehearsal && (
+                <div className="mt-4 grid gap-2">
+                  <p className="text-sm text-muted">Rehearsal only. Use <strong>Rehearsal QR</strong> in the launcher, then upload the unregistered card first and the registered card second. No physical lock will move.</p>
+                  <label className="grid gap-1 text-sm font-medium">
+                    Upload a practice QR card (PNG)
+                    <input type="file" accept="image/png,.png" disabled={busy}
+                      onChange={(event) => {
+                        const file = event.currentTarget.files?.[0]
+                        event.currentTarget.value = ""
+                        if (file) void submitVerification(() => courierApi.verifyQr(file))
+                      }} />
+                  </label>
+                </div>
+              )}
               <form className="mt-6 grid gap-5" onSubmit={verify}>
                 <Field label="Parcel identifier">
                   <input
@@ -203,21 +302,9 @@ export default function CourierDeliveryApp() {
             </>
           ) : (
             <>
-              <div className="session-details">
-                <p className="text-muted">Parcel identifier</p>
-                <p className="mono font-semibold">{trackingNumber}</p>
-                {step !== "complete" && (
-                  <p className="text-muted">
-                    Access expires{" "}
-                    {formatDate(session?.expiresAt ?? null, true)}
-                  </p>
-                )}
-              </div>
               {step === "complete" ? (
                 <>
-                  <Alert kind="success" title="Deposit confirmed">
-                    Parcel presence, door closure and relock were confirmed.
-                  </Alert>
+                  <p className="courier-instruction">Parcel presence, door closure and the relock action were confirmed.</p>
                   <div className="mt-4">
                     <StatusBadge status="READY_FOR_COLLECTION" />
                   </div>
@@ -243,12 +330,12 @@ export default function CourierDeliveryApp() {
                       This session can no longer complete a delivery. If the
                       door is open, close it manually so the system can relock.
                     </Alert>
-                  ) : (
+                  ) : step === "door" ? (
                     <Alert title="Access granted">
                       Unlock acknowledged for this delivery.
                     </Alert>
-                  )}
-                  {sessionEnded || (accessExpired && step === "door") ? (
+                  ) : null}
+                  {returnToVerification ? (
                     <div className="mt-5">
                       <p className="text-xs text-muted mb-4">
                         A new attempt requires an available box. This attempt
@@ -260,8 +347,7 @@ export default function CourierDeliveryApp() {
                     </div>
                   ) : accessExpired ? (
                     <div className="courier-action">
-                      <h2>Close the box door</h2>
-                      <p className="mt-2 text-[13px] text-muted">
+                      <p className="courier-instruction">
                         Closing the door does not confirm delivery. A new
                         attempt requires verification and an available box.
                       </p>
@@ -283,13 +369,17 @@ export default function CourierDeliveryApp() {
                     </div>
                   ) : (
                     <>
-                      <div
+                      {action && <p className="courier-instruction">{action.detail}</p>}
+                      {confirmingDelivery && (
+                        <p className="courier-pending" role="status">Confirming delivery…</p>
+                      )}
+                      <ol
                         className="collection-steps"
                         aria-label="Deposit steps"
                       >
                         {["Open door", "Deposit parcel", "Close door"].map(
                           (label, index) => (
-                            <div
+                            <li
                               key={label}
                               className={`collection-step ${
                                 index < deliveryStep
@@ -298,22 +388,20 @@ export default function CourierDeliveryApp() {
                                     ? "is-active"
                                     : ""
                               }`}
+                              aria-current={index === deliveryStep ? "step" : undefined}
                             >
                               <span>
                                 0{index + 1}
                                 {index < deliveryStep ? " · Recorded" : ""}
+                                {index === deliveryStep ? " · Current" : ""}
                               </span>
                               {label}
-                            </div>
+                            </li>
                           ),
                         )}
-                      </div>
+                      </ol>
                       {action && (
                         <div className="courier-action">
-                          <h2>{action.title}</h2>
-                          <p className="mt-2 text-[13px] text-muted">
-                            {action.detail}
-                          </p>
                           {source === "MOCK" && (
                             <div className="mt-5 border-t border-border pt-4">
                               <span className="dev-label">
@@ -349,13 +437,37 @@ export default function CourierDeliveryApp() {
                   )}
                 </>
               )}
+              <dl className="session-details">
+                <div>
+                  <dt>Parcel identifier</dt>
+                  <dd className="mono font-semibold">{trackingNumber}</dd>
+                </div>
+                {step !== "complete" && (
+                  <div>
+                    <dt>Access expires</dt>
+                    <dd><time dateTime={session?.expiresAt}>{formatDate(session?.expiresAt ?? null, true)}</time></dd>
+                  </div>
+                )}
+              </dl>
             </>
           )}
         </section>
+        <ol className="courier-progress" aria-label="Delivery progress">
+          {stages.map((label, index) => (
+            <li
+              key={label}
+              className={`courier-stage ${
+                index < stage ? "is-done" : index === stage ? "is-active" : ""
+              }`}
+              aria-current={index === stage ? "step" : undefined}
+            >
+              <span>0{index + 1}{index < stage ? " · Done" : index === stage ? " · Current" : ""}</span>
+              {label}
+            </li>
+          ))}
+        </ol>
         <p className="courier-footer">
-          No Courier account is required. Prototype identifiers match parcel
-          records; they do not establish Courier identity. QR scanner
-          integration is pending.
+          No Courier account is required. The parcel identifier verifies a parcel record.
         </p>
       </div>
     </main>

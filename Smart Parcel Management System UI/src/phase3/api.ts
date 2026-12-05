@@ -12,7 +12,16 @@ export type CourierSession = {
   accessToken: string;
 };
 
+export type LiveDeliveryStage = "SCAN" | "REJECTED" | "OPEN" | "DEPOSIT" | "CHECKING" | "COMPLETE" | "INCOMPLETE";
+
 export const courierApi = {
+  deviceMode: () => request<{ mode: DeviceState["source"] }>("/courier/device-mode"),
+  liveDisplay: (signal: AbortSignal) => request<{ stage: LiveDeliveryStage }>("/courier/live-display", { signal }),
+  verifyQr: (file: File) => request<{
+    delivery: { trackingNumber: string };
+    session: CourierSession;
+    box: { state: "UNLOCKED"; source: "MOCK" | "DEVICE" | "NOT_CONFIGURED" };
+  }>("/courier/verify-qr", { method: "POST", headers: { "Content-Type": "image/png" }, body: file }),
   verify: (trackingNumber: string) => request<{
     delivery: { trackingNumber: string };
     session: CourierSession;

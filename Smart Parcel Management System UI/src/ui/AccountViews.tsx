@@ -1,5 +1,6 @@
-import { useEffect, useState, type FormEvent } from "react"
+import { useEffect, useRef, useState, type FormEvent } from "react"
 import type { Resident, WebsiteNotification, api } from "../phase2/api"
+import { ApiError } from "../phase2/apiRequest"
 import {
   Alert,
   Avatar,
@@ -16,10 +17,48 @@ export function NotificationsPage({
   onMarkAll,
 }: {
   notifications: WebsiteNotification[]
-  onMark: (id: string, read: boolean) => Promise<void>
-  onMarkAll: () => Promise<void>
+  onMark: (id: string, read: boolean) => Promise<boolean>
+  onMarkAll: () => Promise<boolean>
 }) {
   const [filter, setFilter] = useState<"ALL" | "UNREAD">("ALL")
+  const pendingRef = useRef(new Set<string>())
+  const markAllRef = useRef(false)
+  const selectedFilterRef = useRef<HTMLButtonElement>(null)
+  const [pending, setPending] = useState<Set<string>>(new Set())
+  const [markingAll, setMarkingAll] = useState(false)
+  const [feedback, setFeedback] = useState("")
+
+  async function mark(id: string, read: boolean, button: HTMLButtonElement) {
+    if (markAllRef.current || pendingRef.current.has(id)) return
+    const restoreFocus = read && filter === "UNREAD" && document.activeElement === button
+    pendingRef.current.add(id)
+    setPending(new Set(pendingRef.current))
+    setFeedback("Updating notification…")
+    try {
+      const updated = await onMark(id, read)
+      setFeedback(updated ? `Notification marked as ${read ? "read" : "unread"}.` : "Notification could not be updated. See the error message.")
+      if (updated && restoreFocus) selectedFilterRef.current?.focus()
+    } finally {
+      pendingRef.current.delete(id)
+      setPending(new Set(pendingRef.current))
+    }
+  }
+
+  async function markAll(button: HTMLButtonElement) {
+    if (markAllRef.current || pendingRef.current.size) return
+    const restoreFocus = document.activeElement === button
+    markAllRef.current = true
+    setMarkingAll(true)
+    setFeedback("Marking all notifications as read…")
+    try {
+      const updated = await onMarkAll()
+      setFeedback(updated ? "All notifications marked as read." : "Notifications could not be updated. See the error message.")
+      if (updated && restoreFocus) selectedFilterRef.current?.focus()
+    } finally {
+      markAllRef.current = false
+      setMarkingAll(false)
+    }
+  }
   const visible =
     filter === "UNREAD"
       ? notifications.filter((item) => !item.readAt)
@@ -33,10 +72,11 @@ export function NotificationsPage({
         action={
           <Button
             variant="secondary"
-            onClick={onMarkAll}
-            disabled={unread === 0}
+            onClick={(event) => markAll(event.currentTarget)}
+            disabled={unread === 0 || markingAll || pending.size > 0}
+            aria-busy={markingAll}
           >
-            Mark all as read
+            {markingAll ? "Marking all as read…" : "Mark all as read"}
           </Button>
         }
       />
@@ -44,6 +84,7 @@ export function NotificationsPage({
         {(["ALL", "UNREAD"] as const).map((value) => (
           <button
             key={value}
+            ref={value === filter ? selectedFilterRef : undefined}
             aria-pressed={filter === value}
             onClick={() => setFilter(value)}
           >
@@ -53,6 +94,7 @@ export function NotificationsPage({
           </button>
         ))}
       </div>
+      <p className="sr-only" role="status">{feedback}</p>
       <section className="panel notification-list">
         {visible.length ? (
           visible.map((item) => (
@@ -74,9 +116,11 @@ export function NotificationsPage({
                 </span>
                 <button
                   className="text-link"
-                  onClick={() => onMark(item.id, !item.readAt)}
+                  onClick={(event) => mark(item.id, !item.readAt, event.currentTarget)}
+                  disabled={markingAll || pending.has(item.id)}
+                  aria-busy={pending.has(item.id)}
                 >
-                  {item.readAt ? "Mark unread" : "Mark as read"}
+                  {pending.has(item.id) ? "Updating…" : item.readAt ? "Mark unread" : "Mark as read"}
                 </button>
               </div>
             </article>
@@ -111,6 +155,7 @@ export function ProfilePage({
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState("")
   const [saved, setSaved] = useState(false)
+  const [emailError, setEmailError] = useState("")
   useEffect(() => {
     setFullName(resident.fullName)
     setEmail(resident.email)
@@ -119,7 +164,9 @@ export function ProfilePage({
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
+    const form = event.currentTarget
     setError("")
+    setEmailError("")
     setSaved(false)
     setSaving(true)
     const changes: Parameters<typeof api.updateProfile>[0] = {}
@@ -133,6 +180,12 @@ export function ProfilePage({
       if (Object.keys(changes).length) await onSave(changes)
       setSaved(true)
     } catch (saveError) {
+      const input = form.elements.namedItem("email") as HTMLInputElement | null
+      if (form.isConnected && input?.value.trim().toLowerCase() === email.trim().toLowerCase() &&
+        saveError instanceof ApiError && saveError.status === 409 && saveError.code === "EMAIL_ALREADY_REGISTERED") {
+        setEmailError(saveError.message)
+        input.focus()
+      }
       setError(
         saveError instanceof Error
           ? saveError.message
@@ -170,8 +223,9 @@ export function ProfilePage({
               }}
             />
           </Field>
-          <Field label="Email">
+          <Field label="Email" error={emailError}>
             <input
+              name="email"
               className="field-input"
               required
               type="email"
@@ -179,6 +233,7 @@ export function ProfilePage({
               value={email}
               onChange={(event) => {
                 setEmail(event.target.value)
+                setEmailError("")
                 setSaved(false)
               }}
             />

@@ -100,6 +100,13 @@ export class DeviceStateBoundary implements DeviceAdapter {
     return report;
   }
 
+  acknowledgedUnlock(commandId: string): DeviceSnapshot | null {
+    const receipt = this.adapter.acknowledgedUnlock?.(commandId);
+    if (!receipt) return null;
+    const freshness = classifyDeviceFreshness(receipt, this.now(), this.processStartedAt, this.maxAgeMs);
+    return { ...receipt, freshness };
+  }
+
   async executeCommand(command: DeviceCommand): Promise<DeviceCommandResult> {
     try {
       return await this.adapter.executeCommand(command);

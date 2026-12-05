@@ -6,3 +6,6 @@ dist/
 *.log
 .vscode/
 .DS_Store
+/hardware/ESP32_CAM_Camera_Test_Draft/scan-success/
+
+/.guardian-local/

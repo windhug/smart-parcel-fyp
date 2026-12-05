@@ -23,6 +23,8 @@ export type AppDependencies = {
   database?: PrismaClient;
   checkDatabase?: () => Promise<void>;
   deviceAdapter?: DeviceAdapter;
+  webRoot?: string;
+  rehearsalId?: string;
   now?: () => Date;
   sessionCookieSecure?: boolean;
   accessSessionTtlMs?: number;
@@ -59,7 +61,20 @@ export function createApp(dependencies: AppDependencies = {}): Express {
   const deviceAdapter = new DeviceStateBoundary(rawDeviceAdapter, database, now, deviceStateFreshnessMs);
 
   app.disable("x-powered-by");
-  app.use(express.json({ limit: "32kb" }));
+  if (rawDeviceAdapter.source === "DEVICE") {
+    app.use("/api", (request, response, next) => {
+      const origin = request.get("origin");
+      if (!/^(?:127\.0\.0\.1|localhost):\d{1,5}$/.test(request.get("host") ?? "") || (!["GET", "HEAD", "OPTIONS"].includes(request.method) &&
+        (request.get("sec-fetch-site") === "cross-site" ||
+          (origin && !/^http:\/\/(?:127\.0\.0\.1|localhost):(?:3000|8443)$/.test(origin))))) {
+        sendApiError(response, 403, "LOCAL_DEVICE_ONLY", "Use the local Guardian Box application.");
+        return;
+      }
+      next();
+    });
+  }
+  app.use(express.raw({ type: ["image/*", "application/octet-stream"], limit: "10mb" }));
+  app.use(express.json({ limit: "5mb" }));
   app.locals.deviceAdapter = deviceAdapter;
   app.locals.rawDeviceAdapter = rawDeviceAdapter;
   const telegramSender = dependencies.telegramSender ?? new TelegramBotApiSender(process.env.TELEGRAM_BOT_TOKEN);
@@ -67,7 +82,10 @@ export function createApp(dependencies: AppDependencies = {}): Express {
   app.locals.doorOpenMonitor = doorOpenMonitor;
 
   app.get("/health", (_request, response) => {
-    response.status(200).json({ status: "ok" });
+    response.status(200).json({
+      status: "ok",
+      ...(mockDeviceAdapter && dependencies.rehearsalId ? { rehearsalId: dependencies.rehearsalId } : {}),
+    });
   });
 
   app.get("/ready", async (_request, response) => {
@@ -118,6 +136,15 @@ export function createApp(dependencies: AppDependencies = {}): Express {
       sendApiError(response, 503, "DEVICE_STATE_UNAVAILABLE", "Device state is currently unavailable.");
     }
   });
+
+  if (dependencies.webRoot) {
+    const webRoot = dependencies.webRoot;
+    app.use(express.static(webRoot, { index: false, redirect: false, dotfiles: "ignore" }));
+    app.get(["/", "/courier"], (_request, response) => {
+      response.setHeader("Cache-Control", "no-store");
+      response.sendFile("index.html", { root: webRoot });
+    });
+  }
 
   app.use((_request, response) => {
     sendApiError(response, 404, "ROUTE_NOT_FOUND", "The requested route was not found.");

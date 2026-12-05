@@ -1,0 +1,209 @@
+import { spawn } from "node:child_process";
+import { createInterface } from "node:readline";
+import { fileURLToPath } from "node:url";
+import type { DeviceAdapter, DeviceCommand, DeviceCommandResult, DeviceSnapshot } from "./DeviceAdapter.js";
+
+export type RangeCalibration = { emptyBaselineCm: readonly number[] } |
+  { presentMax: number; emptyMin: number; emptyMax: number };
+const emptyEchoToleranceCm = 1;
+const nearerEchoMarginCm = 1.5;
+const maxAge = 1500;
+const timing = /^PG_TIMING_V1 pulse_ms=5000 cooldown_ms=(?:(?:0|180000) state=(?:READY|PULSE|DOOR_NOT_CLOSED|NO_ECHO)|180000 state=COOLDOWN)$/;
+const reading = /^PG1 (\d{1,10}) (\d{1,10}) (CLOSED|OPEN|UNKNOWN) (READY|COOLDOWN|PULSE|DOOR_NOT_CLOSED|NO_ECHO) (ON|OFF) (\d{1,5})$/;
+type Frame = { seq: number; openings: number; door: "OPEN" | "CLOSED" | "UNKNOWN"; relay: string; buzzer: "ON" | "OFF"; echo: number; at: Date };
+type Cycle = { id: string; baseline: number; doorCount: number; desired: boolean; openedAt: Date | null;
+  closedAt: Date | null; confirmedAt: Date | null; count: number; invalid: boolean };
+type Reply = "ack" | "refused" | "uncertain";
+
+export function validateCalibration(calibration: RangeCalibration): void {
+  if ("emptyBaselineCm" in calibration) {
+    const samples = calibration.emptyBaselineCm;
+    if (!Array.isArray(samples) || samples.length < 12 || samples.length > 120 ||
+        !samples.every(cm => Number.isFinite(cm) && cm > 2 + nearerEchoMarginCm && cm <= 400)) {
+      throw new Error("Record at least 12 valid closed, empty Guardian Box echoes before starting Live Box.");
+    }
+    return;
+  }
+  const { presentMax, emptyMin, emptyMax } = calibration;
+  if (![presentMax, emptyMin, emptyMax].every(Number.isFinite) || presentMax < 2 ||
+      presentMax >= emptyMin || emptyMin >= emptyMax || emptyMax > 400) {
+    throw new Error("Configure measured Guardian distance bands: 2 <= presentMax < emptyMin < emptyMax <= 400 cm.");
+  }
+}
+
+export class SerialGuardianAdapter implements DeviceAdapter {
+  readonly source = "DEVICE" as const;
+  private frame: Frame | null = null;
+  private verified = false;
+  private healthy = true;
+  private cycle: Cycle | null = null;
+  private presence: boolean | null = null;
+  private readonly nearestEmptyCm: number | undefined;
+  private candidate: boolean | null = null;
+  private count = 0;
+  private pending: ((reply: Reply) => void) | null = null;
+  private unlockReceipt: { commandId: string; snapshot: DeviceSnapshot } | null = null;
+
+  constructor(private readonly write: (message: "pulse") => void,
+      private readonly calibration: RangeCalibration, private readonly now = () => new Date()) {
+    validateCalibration(calibration);
+    this.nearestEmptyCm = "emptyBaselineCm" in calibration ? Math.min(...calibration.emptyBaselineCm) : undefined;
+  }
+
+  private classify(echo: number): boolean | null {
+    const cm = echo * 0.0343 / 2;
+    if ("emptyBaselineCm" in this.calibration) {
+      if (cm < 2 || cm > 400) return null;
+      if (this.nearestEmptyCm !== undefined && cm <= this.nearestEmptyCm - nearerEchoMarginCm) return true;
+      if (this.calibration.emptyBaselineCm.some(sample => Math.abs(cm - sample) <= emptyEchoToleranceCm)) return false;
+      return null;
+    }
+    if (cm >= 2 && cm <= this.calibration.presentMax) return true;
+    if (cm >= this.calibration.emptyMin && cm <= this.calibration.emptyMax) return false;
+    return null;
+  }
+
+  ingest(line: string): void {
+    if (!this.healthy) return;
+    if (timing.test(line)) { this.verified = true; return; }
+    if (line.startsWith("PG_TIMING_V1 ")) { this.disconnect(); return; }
+    const match = reading.exec(line);
+    if (!match) {
+      if (line === "PG_ACK 5000" && this.pending) {
+        const frame = this.current();
+        if (!frame || !this.cycle || frame.door !== "CLOSED" || this.presence !== !this.cycle.desired) {
+          this.disconnect();
+          return;
+        }
+        this.cycle.baseline = frame.seq;
+        this.cycle.doorCount = frame.openings;
+        this.frame = { ...frame, relay: "PULSE" };
+        this.pending("ack");
+      } else if (line.startsWith("PG_REFUSED ")) this.pending?.("refused");
+      else if (line.startsWith("PG_ACK ")) this.disconnect();
+      return;
+    }
+    const at = this.now();
+    const frame: Frame = { seq: Number(match[1]), openings: Number(match[2]),
+      door: match[3] as Frame["door"], relay: match[4]!, buzzer: match[5] as Frame["buzzer"], echo: Number(match[6]), at };
+    const previous = this.frame;
+    if (previous && (frame.seq < previous.seq || frame.openings < previous.openings)) { this.disconnect(); return; }
+    if (previous && frame.seq === previous.seq) return;
+    const gap = previous !== null && (frame.seq !== previous.seq + 1 || frame.at.getTime() - previous.at.getTime() > maxAge);
+    this.frame = frame;
+    const value = frame.door === "CLOSED" ? this.classify(frame.echo) : null;
+    if (gap || previous?.openings !== frame.openings || value === null || value !== this.candidate) this.count = 0;
+    this.candidate = value;
+    if (value !== null) this.count++;
+    this.presence = this.count >= 3 ? value : null;
+
+    const cycle = this.cycle;
+    if (!cycle || this.pending || frame.seq <= cycle.baseline) return;
+    if (gap || frame.openings > cycle.doorCount + 1) cycle.invalid = true;
+    if (frame.door === "OPEN" && frame.openings === cycle.doorCount + 1 && !cycle.closedAt) cycle.openedAt ??= at;
+    if (!cycle.openedAt || !this.verified) return;
+    if (frame.door !== "CLOSED") { cycle.count = 0; cycle.confirmedAt = null; return; }
+    cycle.closedAt ??= at;
+    if (!cycle.invalid && value === cycle.desired && frame.relay !== "PULSE") {
+      if (++cycle.count >= 3) cycle.confirmedAt = at;
+    } else { cycle.count = 0; cycle.confirmedAt = null; }
+  }
+
+  disconnect(): void {
+    this.healthy = false;
+    this.pending?.("uncertain");
+    if (this.cycle) this.cycle.invalid = true;
+  }
+
+  private current(): Frame | null {
+    if (!this.healthy || !this.verified || !this.frame) return null;
+    const age = this.now().getTime() - this.frame.at.getTime();
+    return age >= 0 && age <= maxAge ? this.frame : null;
+  }
+
+  async readState(): Promise<DeviceSnapshot> {
+    const frame = this.current();
+    return { source: this.source, connectionStatus: frame ? "CONNECTED" : "DISCONNECTED",
+      unlockReady: frame?.relay === "READY" && !this.cycle && !this.pending, doorState: frame?.door ?? "UNKNOWN", parcelPresent: frame ? this.presence : null,
+      // Electrical command output only, not independent mechanical bolt feedback.
+      lockState: !frame ? "UNKNOWN" : frame.relay === "PULSE" ? "UNLOCKED" : "LOCKED",
+      buzzerState: frame?.buzzer ?? "UNKNOWN", observedAt: frame?.at ?? null, receivedAt: frame?.at ?? this.now() };
+  }
+
+  acknowledgedUnlock(commandId: string): DeviceSnapshot | null {
+    const receipt = this.unlockReceipt;
+    return receipt?.commandId === commandId && this.current() &&
+      this.now().getTime() - receipt.snapshot.receivedAt.getTime() <= maxAge
+      ? receipt.snapshot : null;
+  }
+
+  get activeCycleId(): string | undefined { return this.cycle?.id; }
+
+  evidence(id: string): Readonly<Cycle> | null {
+    const c = this.cycle;
+    if (!c || c.id !== id || this.pending) return null;
+    return { ...c, confirmedAt: this.current() && !c.invalid ? c.confirmedAt : null };
+  }
+
+  isClosedAndIdle(): boolean {
+    const frame = this.current();
+    return !!frame && frame.door === "CLOSED" && frame.relay !== "PULSE";
+  }
+
+  release(id: string): void { if (this.cycle?.id === id) this.cycle = null; }
+
+  async executeCommand(command: DeviceCommand): Promise<DeviceCommandResult> {
+    const reject = (reason: Extract<DeviceCommandResult,{status:"REJECTED" | "UNAVAILABLE"}>["reason"]): DeviceCommandResult =>
+      ({ status: reason === "DEVICE_NOT_CONNECTED" || reason === "DEVICE_ERROR" ? "UNAVAILABLE" : "REJECTED",
+        reason, commandId: command.commandId, acknowledgedAt: null });
+    const ack = (at: Date): DeviceCommandResult => ({ status: "ACKNOWLEDGED", commandId: command.commandId, acknowledgedAt: at });
+    if (command.expiresAt.getTime() <= this.now().getTime()) return reject("EXPIRED");
+    const frame = this.current();
+    if (!frame) return reject("DEVICE_NOT_CONNECTED");
+    if (command.action === "RELOCK") return frame.door === "CLOSED" && frame.relay !== "PULSE" ? ack(frame.at) : reject("INVALID_COMMAND");
+    if (command.action === "BUZZER_ON" || command.action === "BUZZER_OFF") {
+      return frame.buzzer === (command.action === "BUZZER_ON" ? "ON" : "OFF") ? ack(frame.at) : reject("INVALID_COMMAND");
+    }
+    if (this.pending || this.cycle) return reject("DUPLICATE");
+    const expected = command.expectedParcelPresent;
+    if (frame.door !== "CLOSED" || frame.relay !== "READY" || typeof expected !== "boolean" || this.presence !== expected) {
+      return reject("INVALID_COMMAND");
+    }
+    this.cycle = { id: command.accessSessionId, baseline: frame.seq, doorCount: frame.openings,
+      desired: !expected, openedAt: null, closedAt: null, confirmedAt: null, count: 0, invalid: false };
+    const reply = await new Promise<Reply>((resolve) => {
+      const timer = setTimeout(() => this.pending?.("uncertain"), 1500);
+      this.pending = (status) => { clearTimeout(timer); this.pending = null; resolve(status); };
+      try { this.write("pulse"); } catch { this.pending?.("uncertain"); }
+    });
+    if (reply !== "ack" || !this.healthy) {
+      this.release(command.accessSessionId);
+      if (reply === "uncertain") this.disconnect(); // Never retry an unacknowledged serial write.
+      return reject(reply === "refused" ? "INVALID_COMMAND" : "DEVICE_ERROR");
+    }
+    const at = this.now();
+    // ACK is tied to this single write. Firmware double-checks the debounced closed door.
+    this.unlockReceipt = { commandId: command.commandId, snapshot: { source: this.source, connectionStatus: "CONNECTED",
+      doorState: "CLOSED", parcelPresent: expected, lockState: "UNLOCKED", buzzerState: frame.buzzer,
+      observedAt: at, receivedAt: at } };
+    return ack(at);
+  }
+}
+
+export function openGuardianDevKit(port: string, calibration: RangeCalibration) {
+  if (process.platform !== "win32" || !/^COM[1-9]\d*$/i.test(port)) throw new Error("Guardian hardware mode requires a Windows COM port.");
+  validateCalibration(calibration);
+  const script = fileURLToPath(new URL("../../scripts/guardian-devkit-serial.ps1", import.meta.url));
+  const child = spawn("powershell.exe", ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", script, "-Port", port],
+    { windowsHide: true, stdio: ["pipe", "pipe", "pipe"] });
+  const adapter = new SerialGuardianAdapter(message => { child.stdin.write(message + "\n"); }, calibration);
+  const lines = createInterface({ input: child.stdout });
+  lines.on("line", line => adapter.ingest(line));
+  child.stderr.on("data", bytes => process.stderr.write(bytes));
+  child.on("error", error => { console.error("Guardian serial transport:", error.message); adapter.disconnect(); });
+  child.on("exit", () => { console.error("Guardian serial transport closed; access blocked."); adapter.disconnect(); });
+  child.stdin.on("error", () => adapter.disconnect());
+  const probes = setInterval(() => { if (!child.stdin.destroyed) child.stdin.write("probe\n"); }, 1000);
+  probes.unref();
+  return { adapter, close() { clearInterval(probes); lines.close(); child.stdin.end(); child.kill(); adapter.disconnect(); } };
+}

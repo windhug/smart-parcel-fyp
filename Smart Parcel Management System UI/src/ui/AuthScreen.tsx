@@ -1,5 +1,6 @@
 import { useState, type FormEvent } from "react"
 import type { AuthMode, AuthValues } from "../phase2/useResidentApp"
+import type { ApiError } from "../phase2/apiRequest"
 import { Alert, Brand, Button, Field } from "./common"
 
 export default function AuthScreen({
@@ -11,7 +12,7 @@ export default function AuthScreen({
   onSubmit: (
     mode: AuthMode,
     values: AuthValues,
-  ) => Promise<void>
+  ) => Promise<ApiError | undefined>
   busy: boolean
   error: string
   onModeChange: () => void
@@ -21,23 +22,35 @@ export default function AuthScreen({
   const [email, setEmail] = useState("")
   const [password, setPassword] = useState("")
   const [confirmation, setConfirmation] = useState("")
-  const [formError, setFormError] = useState("")
+  const [emailError, setEmailError] = useState("")
+  const [confirmationError, setConfirmationError] = useState("")
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
-    setFormError("")
+    const form = event.currentTarget
+    setEmailError("")
+    setConfirmationError("")
     if (mode === "register" && password !== confirmation) {
-      setFormError("The passwords do not match.")
+      setConfirmationError("The passwords do not match.")
+      const input = form.elements.namedItem("confirmation") as HTMLInputElement | null
+      input?.focus()
       return
     }
-    await onSubmit(mode, { fullName, email, password })
+    const failure = await onSubmit(mode, { fullName, email, password })
+    const input = form.elements.namedItem("email") as HTMLInputElement | null
+    if (form.isConnected && input?.value.trim().toLowerCase() === email.trim().toLowerCase() &&
+      mode === "register" && failure?.status === 409 && failure.code === "EMAIL_ALREADY_REGISTERED") {
+      setEmailError("An account with this email already exists. Sign in or use another email address.")
+      input.focus()
+    }
   }
 
   function switchMode() {
     setMode(mode === "login" ? "register" : "login")
     setPassword("")
     setConfirmation("")
-    setFormError("")
+    setEmailError("")
+    setConfirmationError("")
     onModeChange()
   }
 
@@ -63,15 +76,16 @@ export default function AuthScreen({
                 />
               </Field>
             )}
-            <Field label="Email">
+            <Field label="Email" error={emailError}>
               <input
+                name="email"
                 className="field-input"
                 required
                 type="email"
                 maxLength={254}
                 autoComplete="email"
                 value={email}
-                onChange={(event) => setEmail(event.target.value)}
+                onChange={(event) => { setEmail(event.target.value); setEmailError("") }}
               />
             </Field>
             <Field
@@ -88,12 +102,13 @@ export default function AuthScreen({
                   mode === "login" ? "current-password" : "new-password"
                 }
                 value={password}
-                onChange={(event) => setPassword(event.target.value)}
+                onChange={(event) => { setPassword(event.target.value); setConfirmationError("") }}
               />
             </Field>
             {mode === "register" && (
-              <Field label="Confirm password">
+              <Field label="Confirm password" error={confirmationError}>
                 <input
+                  name="confirmation"
                   className="field-input"
                   required
                   type="password"
@@ -101,12 +116,12 @@ export default function AuthScreen({
                   maxLength={128}
                   autoComplete="new-password"
                   value={confirmation}
-                  onChange={(event) => setConfirmation(event.target.value)}
+                  onChange={(event) => { setConfirmation(event.target.value); setConfirmationError("") }}
                 />
               </Field>
             )}
-            {(formError || error) && (
-              <Alert kind="error">{formError || error}</Alert>
+            {error && (
+              <Alert kind="error">{error}</Alert>
             )}
             <Button type="submit" disabled={busy}>
               {busy

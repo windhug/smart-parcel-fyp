@@ -45,6 +45,7 @@ export default function useResidentApp() {
     null,
   )
   const visibleParcelId = page === "detail" ? selectedParcel?.id ?? null : null
+  const liveCollection = !mockControlsEnabled && selectedParcel?.collectionSession?.status === "ACTIVE"
   const visibleParcelIdRef = useRef(visibleParcelId)
   visibleParcelIdRef.current = visibleParcelId
   const parcelReadVersion = useRef(0)
@@ -138,7 +139,7 @@ export default function useResidentApp() {
 
   useEffect(() => {
     if (resident) void refreshData()
-  }, [resident?.id, refreshData])
+  }, [resident?.id, refreshData, liveCollection])
 
   useEffect(() => {
     if (!resident) return
@@ -146,13 +147,13 @@ export default function useResidentApp() {
     const refresh = () => {
       void refreshData(true)
     }
-    const interval = window.setInterval(refresh, 15_000)
+    const interval = window.setInterval(refresh, liveCollection ? 1_500 : 15_000)
     window.addEventListener("focus", refresh)
     return () => {
       window.clearInterval(interval)
       window.removeEventListener("focus", refresh)
     }
-  }, [resident?.id, refreshData])
+  }, [resident?.id, refreshData, liveCollection])
 
   const unreadCount = useMemo(
     () => notifications.filter((item) => !item.readAt).length,
@@ -209,6 +210,7 @@ export default function useResidentApp() {
             : "Could not complete the sign-in request. Please try again.",
         )
       }
+      return requestError instanceof ApiError ? requestError : undefined
     } finally {
       setAuthBusy(false)
     }
@@ -279,6 +281,7 @@ export default function useResidentApp() {
           ? requestError.message
           : "Could not register parcel.",
       )
+      return requestError instanceof ApiError ? requestError : undefined
     }
   }
 
@@ -292,12 +295,14 @@ export default function useResidentApp() {
             : item,
         ),
       )
+      return true
     } catch (requestError) {
       setError(
         requestError instanceof Error
           ? requestError.message
           : "Could not update notification.",
       )
+      return false
     }
   }
 
@@ -310,12 +315,14 @@ export default function useResidentApp() {
           readAt: item.readAt ?? new Date().toISOString(),
         })),
       )
+      return true
     } catch (requestError) {
       setError(
         requestError instanceof Error
           ? requestError.message
           : "Could not update notifications.",
       )
+      return false
     }
   }
 
@@ -349,9 +356,10 @@ export default function useResidentApp() {
     clearMessages()
     try {
       await api.startCollection(parcelId)
+      setSuccess(mockControlsEnabled ? "Collection access granted." : "Open the door now. The lock pulse lasts 5 seconds.")
       await reloadParcel(parcelId)
       await refreshData(true)
-      setSuccess("Collection access granted.")
+
     } catch (requestError) {
       setError(
         requestError instanceof Error

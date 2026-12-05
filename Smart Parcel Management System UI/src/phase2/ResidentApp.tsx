@@ -56,6 +56,11 @@ export default function ResidentApp() {
           onRegister={() => app.navigate("register")}
           onOpen={app.openParcel}
           onSeeParcels={() => app.navigate("parcels")}
+          onSeeReadyParcels={() => {
+            app.setParcelSearch("")
+            app.setParcelFilter("READY_FOR_COLLECTION")
+            app.navigate("parcels")
+          }}
           onSeeNotifications={() => app.navigate("notifications")}
         />
       )}

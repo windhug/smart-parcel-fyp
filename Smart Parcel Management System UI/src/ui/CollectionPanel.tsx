@@ -90,9 +90,15 @@ export default function CollectionPanel({
             <p className="text-xs text-muted">
               Access expires {formatDate(session.expiresAt, true)}.
             </p>
-            <div className="collection-steps" aria-label="Collection progress">
+            {!mockControlsEnabled && !session.doorOpenedAt && (
+              <p role="status" className="text-sm">Open the door now. The lock pulse lasts 5 seconds.</p>
+            )}
+            {!mockControlsEnabled && session.doorOpenedAt && !session.lockSucceededAt && (
+              <p role="status" className="text-sm">Take your parcel and close the door. The box checks several readings before you can confirm.</p>
+            )}
+            <ol className="collection-steps" aria-label="Collection progress">
               {labels.map((label, index) => (
-                <div
+                <li
                   key={label}
                   className={`collection-step ${
                     index < step ? "is-done" : index === step ? "is-active" : ""
@@ -102,11 +108,12 @@ export default function CollectionPanel({
                   <span>
                     0{index + 1}
                     {index < step ? " · Recorded" : ""}
+                    {index === step ? " · Current" : ""}
                   </span>
                   {label}
-                </div>
+                </li>
               ))}
-            </div>
+            </ol>
             {mockControlsEnabled ? (
               <div className="border-t border-border pt-4">
                 <span className="dev-label">Development simulation</span>

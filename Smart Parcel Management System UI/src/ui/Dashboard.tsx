@@ -8,6 +8,7 @@ import {
   Button,
   EmptyState,
   PageHeading,
+  StatusBadge,
   formatDate,
   statusLabels,
 } from "./common"
@@ -23,6 +24,7 @@ export default function Dashboard({
   onRegister,
   onOpen,
   onSeeParcels,
+  onSeeReadyParcels,
   onSeeNotifications,
 }: {
   parcels: Parcel[]
@@ -35,6 +37,7 @@ export default function Dashboard({
   onRegister: () => void
   onOpen: (parcel: Parcel) => Promise<void>
   onSeeParcels: () => void
+  onSeeReadyParcels: () => void
   onSeeNotifications: () => void
 }) {
   const statuses: ParcelStatus[] = [
@@ -43,13 +46,55 @@ export default function Dashboard({
     "READY_FOR_COLLECTION",
     "COLLECTED",
   ]
+  const readyParcels = parcels.filter((parcel) => parcel.status === "READY_FOR_COLLECTION")
+  const readyParcel = readyParcels.length === 1 ? readyParcels[0] : undefined
+  const { state, unavailable } = deviceProps
+  let boxSummary = "No current box report"
+  if (
+    !unavailable && state?.freshness === "CURRENT" &&
+    state.connectionStatus === "CONNECTED" && state.source !== "NOT_CONFIGURED" &&
+    !state.errorCode
+  ) {
+    const occupancy = state.parcelPresent === null
+      ? "Occupancy unknown"
+      : state.parcelPresent ? "Occupied" : "Empty"
+    const door = {
+      CLOSED: "Door closed",
+      OPEN: "Door open",
+      UNKNOWN: "Door state unknown",
+    }[state.doorState]
+    boxSummary = `${occupancy} · ${door}${state.source === "MOCK" ? " · Mock" : ""}`
+  }
+
   return (
     <>
       <PageHeading
         title="Dashboard"
         description="Parcel records and Guardian Box status."
-        action={<Button onClick={onRegister}>Register parcel</Button>}
+        action={readyParcels.length === 0 && <Button onClick={onRegister}>Register parcel</Button>}
       />
+      {readyParcels.length > 0 && (
+        <section className="panel collection-task" aria-labelledby="collection-task-title">
+          <div className="collection-task-main">
+            <StatusBadge status="READY_FOR_COLLECTION" />
+            <h2 id="collection-task-title">
+              {readyParcel ? "Parcel awaiting collection" : `${readyParcels.length} parcels awaiting collection`}
+            </h2>
+            {readyParcel && <p className="mono">{readyParcel.trackingNumber}</p>}
+          </div>
+          <div className="collection-task-footer">
+            <div>
+              <strong>Guardian Box</strong>
+              <p>{boxSummary}</p>
+            </div>
+            {readyParcel ? (
+              <Button onClick={() => onOpen(readyParcel)}>View collection details</Button>
+            ) : (
+              <Button onClick={onSeeReadyParcels}>View parcels ready for collection</Button>
+            )}
+          </div>
+        </section>
+      )}
       <div className="summary-grid">
         {statuses.map((status) => (
           <section key={status} className="panel summary-card">
@@ -70,57 +115,56 @@ export default function Dashboard({
         ))}
       </div>
       <div className="dashboard-grid">
-        <div className="grid gap-5 content-start">
-          <section className="panel overflow-hidden">
-            <div className="section-header">
-              <h2 className="section-title">Recent parcels</h2>
-              <button className="text-link" onClick={onSeeParcels}>
-                View all parcels
-              </button>
-            </div>
-            <ParcelTable
-              parcels={parcels.slice(0, 5)}
-              onOpen={onOpen}
-              compact
-            />
-          </section>
-          <section className="panel">
-            <div className="section-header">
-              <h2 className="section-title">Recent notifications</h2>
-              <button className="text-link" onClick={onSeeNotifications}>
-                View all notifications
-              </button>
-            </div>
-            {notifications.length ? notifications.slice(0, 3).map((item) => (
-                <article key={item.id} className="notification-preview">
-                  <div className="flex flex-wrap items-baseline justify-between gap-2">
-                    <h3 className="text-[13px] font-semibold">{item.title}</h3>
-                    <time className="text-[11px] text-muted">
-                      {formatDate(item.createdAt, true)}
-                    </time>
-                  </div>
-                  <p className="mt-1 text-xs text-muted break-words">
-                    {item.message}
-                  </p>
-                </article>
-              )) : <EmptyState
-                title="No notifications"
-                message="Parcel updates will appear here."
-              />}
-          </section>
+        <section className="panel overflow-hidden dashboard-parcels">
+          <div className="section-header">
+            <h2 className="section-title">Recent parcels</h2>
+            <button className="text-link" onClick={onSeeParcels}>
+              View all parcels
+            </button>
+          </div>
+          <ParcelTable
+            parcels={parcels.slice(0, 5)}
+            onOpen={onOpen}
+            compact
+          />
+        </section>
+        <div className="dashboard-device">
+          <DeviceStatus {...deviceProps}>
+            {mockControlsEnabled && (
+              <MockDeviceTools
+                onInitialize={onInitializeMock}
+                onRestoreOccupied={onRestoreOccupiedMock}
+                waitingParcels={readyParcels
+                  .map(({ id, trackingNumber }) => ({ id, trackingNumber }))}
+                busy={busy}
+              />
+            )}
+          </DeviceStatus>
         </div>
-        <DeviceStatus {...deviceProps}>
-          {mockControlsEnabled && (
-            <MockDeviceTools
-              onInitialize={onInitializeMock}
-              onRestoreOccupied={onRestoreOccupiedMock}
-              waitingParcels={parcels
-                .filter((parcel) => parcel.status === "READY_FOR_COLLECTION")
-                .map(({ id, trackingNumber }) => ({ id, trackingNumber }))}
-              busy={busy}
-            />
-          )}
-        </DeviceStatus>
+        <section className="panel dashboard-notifications">
+          <div className="section-header">
+            <h2 className="section-title">Recent notifications</h2>
+            <button className="text-link" onClick={onSeeNotifications}>
+              View all notifications
+            </button>
+          </div>
+          {notifications.length ? notifications.slice(0, 3).map((item) => (
+              <article key={item.id} className="notification-preview">
+                <div className="flex flex-wrap items-baseline justify-between gap-2">
+                  <h3 className="text-[13px] font-semibold">{item.title}</h3>
+                  <time className="text-small text-muted">
+                    {formatDate(item.createdAt, true)}
+                  </time>
+                </div>
+                <p className="mt-1 text-xs text-muted break-words">
+                  {item.message}
+                </p>
+              </article>
+            )) : <EmptyState
+              title="No notifications"
+              message="Parcel updates will appear here."
+            />}
+        </section>
       </div>
     </>
   )

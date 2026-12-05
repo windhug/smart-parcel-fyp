@@ -17,7 +17,10 @@ export class DoorOpenMonitor {
     const currentTime = this.now();
     await expireAccessSessions(this.database, currentTime, this.deviceAdapter);
     const snapshot = await this.deviceAdapter.readState().catch(() => null);
-    if (!snapshot || !hasCurrentDeviceState(snapshot) || snapshot.doorState !== "OPEN") return;
+    if (!snapshot || snapshot.doorState !== "OPEN") return;
+    // The physical alarm cares about fresh door contact, independently of open-door sonar.
+    const isLiveContact = snapshot.source === "DEVICE" && snapshot.connectionStatus === "CONNECTED";
+    if (!isLiveContact && !hasCurrentDeviceState(snapshot)) return;
     const sessions = await this.database.accessSession.findMany({
       where: {
         status: { in: ["ACTIVE", "EXPIRED", "FAILED"] },

@@ -19,6 +19,7 @@ export type DeviceSnapshot = {
   freshness?: DeviceStateFreshness;
   /** A safe logical error code. Transport details must not be included. */
   errorCode?: DeviceStateError;
+  unlockReady?: boolean;
 };
 
 export type DeviceCommandAction = "UNLOCK" | "RELOCK" | "BUZZER_ON" | "BUZZER_OFF";
@@ -28,6 +29,7 @@ export type DeviceCommand = {
   accessSessionId: string;
   action: DeviceCommandAction;
   expiresAt: Date;
+  expectedParcelPresent?: boolean;
 };
 
 export type DeviceCommandResult =
@@ -57,5 +59,6 @@ export function hasFreshCommandReadback(snapshot: DeviceSnapshot, result: Device
 export interface DeviceAdapter {
   readonly source: DeviceStateSource;
   readState(): Promise<DeviceSnapshot>;
+  acknowledgedUnlock?(commandId: string): DeviceSnapshot | null;
   executeCommand(command: DeviceCommand): Promise<DeviceCommandResult>;
 }

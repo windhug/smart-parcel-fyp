@@ -1,0 +1,74 @@
+PARCEL GUARDIAN | PRESENTATION QUICK START
+
+Double-click "Parcel Guardian.cmd" in the project folder. Keep its window open.
+There is no need to open Codex, PowerShell or a separate server console.
+
+SOFTWARE REHEARSAL (FICTIONAL DATA; NO PHYSICAL HARDWARE)
+1. Click Start Rehearsal. When the Resident website opens, sign in with the
+   sample credentials shown in the launcher:
+   resident@parcel-guardian.test / PracticeOnly-2026!
+   The sample parcel PG-DEMO-001 and a simulated empty, locked box are ready.
+2. Click Rehearsal QR in the launcher to find the PNG cards. Click Open Courier.
+   Use Upload a practice QR card to try 01-unregistered.png first, then
+   02-registered.png. The first must be rejected. For the second, follow the
+   simulation buttons for opening, presence and closing.
+3. Return to Resident as the same person. Open PG-DEMO-001, start collection,
+   follow the simulation buttons for opening, removal and closing, then
+   Confirm collection. The final status is COLLECTED.
+4. Click Stop Demo. Start Rehearsal again for a new clean scenario. It creates
+   a new isolated database and does not erase an earlier run. Rehearsal
+   never opens a COM port, actuates the door or sends Telegram messages.
+
+
+LIVE BOX: FIRST-TIME PREPARATION
+1. Leave the lock's 12 V disconnected for firmware and range checks. Close the
+   old QR demo and Arduino Serial Monitor. Attach both boards by USB.
+2. Upload only hardware\Parcel_Guardian_DevKit\Parcel_Guardian_DevKit.ino
+   in Arduino IDE. Board: DOIT ESP32 DEVKIT V1; select the CP210x DevKit COM port.
+   Do not flash the CH340 ESP32-CAM. Do not reconnect 12 V yet.
+3. Confirm the box is empty, close the door, then click Check USB / distances.
+   The launcher records 24 closed readings. Click Save empty reference to
+   use those readings. Record a new reference after changing the sensor or box.
+4. Place a test parcel beneath the sensor during a trial. An echo consistently
+   closer than the empty reference confirms presence. An unfamiliar or
+   ambiguous echo leaves the state unconfirmed. Test the parcel placement
+   before relying on the prototype for a delivery.
+
+LIVE PRESENTATION
+1. When powered testing is ready and you are at the box, start after a clean
+   USB check and click Start Live Box. Check that the box reports ready. The
+   current PG1 firmware has no fixed software countdown.
+2. In Resident, register a fresh fictional identifier for the demo. In the
+   launcher, enter the same ID and click Make QR cards. This does not register
+   any parcel. PG-DEMO-UNKNOWN must not be registered. Use a fresh tracking
+   number on a repeat run; old parcel IDs cannot be reused.
+3. Click Open Courier and Start Camera. The Courier page shows the box's
+   delivery progress from QR approval through completion.
+   Scan 01-unregistered first: no new unlock. Show 02-registered next: open
+   during the five-second pulse, place the parcel beneath the sensor, then
+   close. Holding the door open for ten seconds triggers the buzzer.
+4. Wait for READY_FOR_COLLECTION and follow the installed lock's required
+   interval between powered pulses. Use the owning Resident account to start
+   pickup. Open, take the parcel, close, wait for the sensor check, then
+   Confirm collection.
+5. Click Stop Demo and check that the door is closed. Record a complete
+   successful end-to-end run as presentation backup; do not use real addresses,
+   passwords or personal participant data in that recording.
+
+WHERE IS THE DATABASE?
+  Live: backend\dev.db by default (or the local SQLite file set in backend\.env).
+  Rehearsal: under .guardian-local\rehearsals; each run has its own SQLite.
+  Click Show database file to select the active database in File Explorer.
+  Click View parcel records to open a read-only SQLite preview. Use the Resident website to manage parcels. Don't edit a live SQLite file
+  or its sidecar files while the demo is running.
+
+IF THE WINDOW REPORTS A PROBLEM
+  "LEGACY": the DevKit is still on the old sketch. Use preparation step 2.
+  Port in use: close previous demo windows / Arduino Serial Monitor yourself.
+  Build missing: click Build web app. First-time dependencies are in README.md.
+  To use the controls again later, reopen Parcel Guardian.cmd.
+
+
+Live acceptance (2026-12-06 MYT): COM5 PG1 and COM7 ESP32-CAM completed a physical delivery and owner collection in an isolated test database. The parcel reached COLLECTED, the box reported closed and empty, and website notifications were recorded for delivery and collection.
+
+Use only readings with the sensors mounted in their final positions for Live Box. Rehearsal sample data is never final measurement or physical acceptance evidence.

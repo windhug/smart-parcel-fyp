@@ -1,6 +1,8 @@
 # Smart Parcel Management System
 
-This repository contains the software prototype for the FYP **IoT-Based Smart Delivery and Secure Storage System**. A Resident can create an account, register and track expected parcels, receive website notifications, and complete a collection workflow. A Courier can verify a controlled parcel identifier and follow a temporary delivery flow without an account. The current hardware actions are development simulations; no ESP32 or physical Guardian Box is connected.
+**Windows presentation:** Double-click [Parcel Guardian.cmd](Parcel%20Guardian.cmd). **Start Rehearsal** runs the Resident-to-Courier workflow with simulated hardware and an isolated database. **Start Live Box** runs the same roles with the calibrated PG1 board, real camera verification and the Courier page's live delivery progress. See [Presentation Quick Start](docs/PARCEL_GUARDIAN_PRESENTATION.txt) for setup and testing.
+
+This repository contains the software prototype for the FYP **IoT-Based Smart Delivery and Secure Storage System**. A Resident can create an account, register and track expected parcels, receive website notifications, and complete a collection workflow. A Courier can verify a controlled parcel identifier and follow a temporary delivery flow without an account. The web workflows support development mock mode and an opt-in local USB hardware mode. See [Parcel Guardian integration and demo checklist](docs/PARCEL_GUARDIAN_INTEGRATION.md) for calibration, launch, and software versus physical verification.
 
 The MVP has four parcel statuses: `PENDING`, `VERIFIED`, `READY_FOR_COLLECTION`, and `COLLECTED`. The Courier remains accountless. The application does not prove a Courier's identity, connect to courier-company logistics, or use a native mobile app.
 
@@ -10,11 +12,12 @@ The MVP has four parcel statuses: `PENDING`, `VERIFIED`, `READY_FOR_COLLECTION`,
 backend/                             Express API, Prisma schema/migrations, SQLite database
 Smart Parcel Management System UI/   React + Vite Resident and Courier applications
 docs/                                Validation plan and blank user-assessment template
-hardware/                            Initial ESP32 experiment; not connected to the API
+hardware/                            ESP32 bench sketches and local USB demo scripts
 prompt/                              Approved PRD, architecture, and design specification
 PROJECT_HANDOFF.md                   Current implementation and safety decisions
 PROJECT_PROGRESS.md                  Dated implementation and verification history
 Start-SmartParcel.cmd                Opens local development server windows
+Start-QR-Unlock-Demo.cmd             Starts the single-scan physical lock demo
 ```
 
 There is no `package.json` at the repository root. Install dependencies and run commands from `backend/` or `Smart Parcel Management System UI/` as shown below.
@@ -184,7 +187,37 @@ The mock device state is held in memory and starts as unknown after a backend re
 
 The development mock simulates device reports and events in software so the Resident and Courier workflows can be exercised without hardware. It is enabled only by the local development startup command or explicit development/test opt-in. It is not a live sensor reading and does not move a physical lock.
 
-The hardware folder contains an initial ESP32 experiment, but no ESP32 transport, scanner, sensor, lock, or physical event ingress is connected to the backend. Component selection, wiring, protocol, physical validation, and live Telegram validation remain pending. A mock success must not be reported as a physical test result.
+The ESP32 hardware is used by standalone bench tools. The Courier and Resident web workflows still use the application device boundary. Live integration and physical acceptance of those workflows remain pending.
+
+### Local ESP32-CAM QR unlock demo
+
+The Windows demo reads camera frames over USB and uses the backend image decoder locally. Any QR it can decode qualifies for this demo. Run it with an empty box. The Courier workflow still requires an eligible registered parcel. The demo needs the backend's local Node dependencies and runs without the web servers or a database.
+
+1. With USB and 12 V unplugged, make sure the previously loose red/black lock and diode connections are secure. Keep 12 V unplugged if a lead still moves or pulls out. Use the existing, reviewed wiring.
+2. With the lock's 12 V adapter unplugged, connect the DevKit by USB and manually upload [the updated integration sketch](hardware/ESP32_Integration_Test_Draft/ESP32_Integration_Test_Draft.ino) using the **DOIT ESP32 DEVKIT V1** profile and the current CP210x port. Verify the relay stays idle during USB-only startup. The existing camera sketch can be reused. Close Arduino Serial Monitor and any continuous QR scanner before starting the demo.
+3. Connect both boards by USB and run this from the project root. Substitute the current CH340 camera port and CP210x DevKit port if they have moved.
+
+   ```powershell
+   .\Start-QR-Unlock-Demo.cmd -CameraPort COM7 -DevKitPort COM5
+   ```
+
+4. Keep QR codes out of view until `Waiting for QR code` appears. The script checks the standalone 5-second firmware, a closed lid, a recent ultrasonic echo and a complete camera image. After the USB-only idle check and with the repaired terminals secure, connect the lock's 12 V adapter. Present a QR on your phone with hands clear of the latch.
+
+The console shows whether the QR is readable, how much of the view it spans when located, and a framing hint. If the detected QR is small, move closer. If it fills the view, move back until the whole QR fits. The console can also ask you to center the QR or hold steady and tilt the phone to reduce glare. A QR that reads on the first frame still shows its framing result. Install the backend dependencies before running the demo on another checkout.
+
+The terminal prints `QR code scanned` when the image decodes and `Unlock command sent (COM5, u)` after the serial write. `Relay output HIGH for 5000 ms.` and `Relay output LOW. Test pulse complete.` report the DevKit output. Observe the lid and latch for the physical result.
+
+Successful reads save the original camera JPEG to `hardware/ESP32_CAM_Camera_Test_Draft/scan-success/` and show its path as `Saved QR photo`. This also works in framing practice. One photo per QR is saved while the codes remain in view. The folder is local and ignored by Git because images can contain readable QR codes.
+
+The standalone firmware allows one pulse per DevKit boot. It has no startup countdown. After the pulse, `USED` blocks further unlocks until a board restart. Follow the installed lock's specified interval between powered trials before restarting for a new test. Press **Ctrl+C** to stop before scanning.
+
+### QR framing practice
+
+Use the ESP32-CAM to try different distances while the console keeps showing feedback after a successful read. This mode opens only the camera port and can run with the 12 V lock supply disconnected. Close any other camera scanner before starting. Press **Ctrl+C** to stop.
+
+```powershell
+.\Start-QR-Unlock-Demo.cmd -CameraPort COM7 -FramingPreview
+```
 
 ## Stop and restart safely
 

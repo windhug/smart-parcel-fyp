@@ -66,7 +66,7 @@ export function ParcelTable({
                     {parcel.trackingNumber}
                   </button>
                   {compact && (
-                    <p className="mt-1 text-[11px] text-muted">
+                    <p className="mt-1 text-small text-muted">
                       {parcel.senderName}
                     </p>
                   )}
@@ -281,7 +281,7 @@ export function ParcelDetailPage({
               </dl>
               {parcel.comments && (
                 <div className="mt-6 border-t border-border pt-5">
-                  <p className="text-[11px] text-muted mb-1">Comments</p>
+                  <p className="text-small text-muted mb-1">Comments</p>
                   <p className="text-[13px] whitespace-pre-wrap break-words">
                     {parcel.comments}
                   </p>
@@ -318,7 +318,7 @@ export function ParcelDetailPage({
                         <p className="text-[13px] font-semibold">
                           {statusLabels[item.status]}
                         </p>
-                        <time className="text-[11px] text-muted">
+                        <time className="text-small text-muted">
                           {formatDate(item.changedAt, true)}
                         </time>
                       </div>

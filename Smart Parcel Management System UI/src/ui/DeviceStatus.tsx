@@ -81,7 +81,7 @@ export default function DeviceStatus({
             current
               ? "badge-verified"
               : freshness === "Stale"
-                ? "badge-ready"
+                ? "badge-warning"
                 : ""
           }`}
         >

@@ -135,6 +135,10 @@ export function createCollectionRouter(options: CollectionRouteOptions): Router 
 
     const snapshot = await deviceAdapter.readState();
     const box = assessBoxState(snapshot, true);
+    if (box.available && snapshot.unlockReady === false) {
+      sendApiError(response, 409, "BOX_NOT_READY", "Wait until the device reports that the lock is ready before requesting access.");
+      return;
+    }
     if (!box.available) {
       await recordAccessAudit(database, {
         eventType: "COLLECTION_REQUEST_REJECTED",
@@ -202,8 +206,8 @@ export function createCollectionRouter(options: CollectionRouteOptions): Router 
       throw error;
     }
 
-    const unlock = await executeDeviceCommand(deviceAdapter, session, "UNLOCK", now());
-    const unlockedState = await deviceAdapter.readState();
+    const unlock = await executeDeviceCommand(deviceAdapter, session, "UNLOCK", now(), true);
+    const unlockedState = deviceAdapter.acknowledgedUnlock?.(unlock.commandId) ?? await deviceAdapter.readState();
     const unlockConfirmed = hasFreshCommandReadback(unlockedState, unlock) &&
       unlockedState.lockState === "UNLOCKED" && unlockedState.doorState === "CLOSED" && unlockedState.parcelPresent === true;
     if (!unlockConfirmed) {

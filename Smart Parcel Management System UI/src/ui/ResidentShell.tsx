@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from "react"
 import type { Resident } from "../phase2/api"
 import type { Page } from "../phase2/useResidentApp"
-import { Avatar, Brand, Button } from "./common"
+import { Brand, Button } from "./common"
 
 export default function ResidentShell({
   resident,
@@ -83,79 +83,50 @@ export default function ResidentShell({
       >
         Skip to content
       </a>
-      <aside className="sidebar">
-        <div className="sidebar-brand">
+      <header className="app-header">
+        <div className="header-inner">
           <Brand caption="Resident portal" />
-        </div>
-        <nav className="sidebar-nav" aria-label="Resident navigation">
-          <p className="nav-caption">Parcel management</p>
-          {navItems}
-        </nav>
-        <div className="sidebar-footer">
-          <div className="account-mini">
-            <Avatar name={resident.fullName} />
-            <div className="min-w-0">
-              <p className="truncate text-xs font-semibold">
-                {resident.fullName}
-              </p>
-              <p className="truncate text-[11px] text-muted">
-                {resident.email}
-              </p>
-            </div>
+          <div className="header-tools">
+            <span className="header-account" title={resident.email}>
+              {resident.fullName}
+            </span>
+            <Button
+              variant="ghost"
+              disabled={loading}
+              onClick={onRefresh}
+              aria-label="Refresh records"
+            >
+              {loading ? "Refreshing…" : "Refresh"}
+            </Button>
+            <Button className="desktop-sign-out" variant="ghost" onClick={onLogout}>
+              Sign out
+            </Button>
+            <Button
+              className="menu-toggle"
+              ref={menuButtonRef}
+              variant="secondary"
+              aria-controls="resident-navigation"
+              aria-expanded={menuOpen}
+              onClick={() => setMenuOpen(!menuOpen)}
+            >
+              {menuOpen ? "Close" : "Menu"}
+            </Button>
           </div>
-          <button className="text-link" onClick={onLogout}>
+        </div>
+        <nav
+          id="resident-navigation"
+          aria-label="Resident navigation"
+          className={`resident-nav ${menuOpen ? "is-open" : ""}`}
+        >
+          {navItems}
+          <button type="button" className="nav-item mobile-sign-out" onClick={onLogout}>
             Sign out
           </button>
-        </div>
-      </aside>
-      <div className="app-main">
-        <header className="app-header">
-          <div className="header-inner">
-            <div className="desktop-header-label text-xs text-muted">
-              Resident portal
-            </div>
-            <div className="mobile-brand">
-              <Brand caption="Resident portal" />
-            </div>
-            <div className="header-tools">
-              <Button
-                variant="ghost"
-                disabled={loading}
-                onClick={onRefresh}
-                aria-label="Refresh records"
-              >
-                {loading ? "Refreshing…" : "Refresh"}
-              </Button>
-              <span className="header-account">
-                <Avatar name={resident.fullName} />
-              </span>
-              <Button
-                className="menu-toggle"
-                ref={menuButtonRef}
-                variant="secondary"
-                aria-controls="mobile-navigation"
-                aria-expanded={menuOpen}
-                onClick={() => setMenuOpen(!menuOpen)}
-              >
-                {menuOpen ? "Close" : "Menu"}
-              </Button>
-            </div>
-          </div>
-          <nav
-            id="mobile-navigation"
-            aria-label="Mobile Resident navigation"
-            className={`mobile-nav ${menuOpen ? "is-open" : ""}`}
-          >
-            {navItems}
-            <button type="button" className="nav-item" onClick={onLogout}>
-              Sign out
-            </button>
-          </nav>
-        </header>
-        <main id="main-content" className="workspace" ref={mainRef} tabIndex={-1}>
-          {children}
-        </main>
-      </div>
+        </nav>
+      </header>
+      <main id="main-content" className="workspace" ref={mainRef} tabIndex={-1}>
+        {children}
+      </main>
     </div>
   )
 }

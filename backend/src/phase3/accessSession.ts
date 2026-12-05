@@ -53,6 +53,7 @@ export async function executeDeviceCommand(
   session: { id: string; expiresAt: Date },
   action: DeviceCommandAction,
   now: Date,
+  expectedParcelPresent?: boolean,
 ): Promise<DeviceCommandResult> {
   const safeCloseExpiry = new Date(now.getTime() + 1_000);
   const expiresAt = session.expiresAt.getTime() > now.getTime() ? session.expiresAt : safeCloseExpiry;
@@ -61,6 +62,7 @@ export async function executeDeviceCommand(
     accessSessionId: session.id,
     action,
     expiresAt,
+    expectedParcelPresent,
   });
 }
 

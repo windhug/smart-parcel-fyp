@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="192" height="192" viewBox="0 0 64 64">
+  <title>Parcel Guardian</title>
+  <rect width="64" height="64" rx="15" fill="#bc5215"/>
+  <g fill="none" stroke="#fffcf0" stroke-width="3.6" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M32 11.5 51 21v13c0 9-7 15.5-19 20.5C20 49.5 13 43 13 34V21l19-9.5Z"/>
+    <path d="m13 21 19 9.5L51 21M22.5 16.25l19 9.5"/>
+    <path d="m25 39 4.5 4.5 9.5-9.5"/>
+  </g>
+</svg>

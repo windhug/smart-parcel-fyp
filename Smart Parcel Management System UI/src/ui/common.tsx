@@ -1,7 +1,10 @@
 import {
   cloneElement,
   useId,
+  useState,
+  type ChangeEventHandler,
   type ComponentPropsWithRef,
+  type FormEventHandler,
   type ReactElement,
   type ReactNode,
 } from "react"
@@ -29,9 +32,13 @@ export function Brand({
 }) {
   return (
     <div className="brand">
-      <span className="brand-mark" aria-hidden="true">
-        PG
-      </span>
+      <img
+        className="brand-mark"
+        src={`${import.meta.env.BASE_URL}parcel-guardian-mark.svg`}
+        width={34}
+        height={34}
+        alt=""
+      />
       <div>
         <div className="brand-name">Parcel Guardian</div>
         <div className="brand-caption">{caption}</div>
@@ -77,22 +84,35 @@ export function Field({
   hint,
   children,
   optional,
+  error,
 }: {
   label: string
   hint?: string
   optional?: boolean
+  error?: string
   children: ReactElement<{
     id?: string
     "aria-describedby"?: string
+    "aria-invalid"?: "true" | "false" | boolean
+    onInvalid?: FormEventHandler<HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement>
+    onChange?: ChangeEventHandler<HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement>
   }>
 }) {
-  const id = useId()
+  const generatedId = useId()
+  const id = children.props.id ?? generatedId
+  const [nativeError, setNativeError] = useState("")
+  const message = error || nativeError
+  const description = [
+    children.props["aria-describedby"],
+    hint && `${id}-hint`,
+    message && `${id}-error`,
+  ].filter(Boolean).join(" ") || undefined
   return (
     <div className="field">
       <label htmlFor={id} className="field-label">
         {label}
         {optional && (
-          <span className="text-muted text-small" aria-hidden="true">
+          <span className="text-muted text-small">
             {" "}
             (optional)
           </span>
@@ -100,13 +120,23 @@ export function Field({
       </label>
       {cloneElement(children, {
         id,
-        "aria-describedby": hint ? `${id}-hint` : undefined,
+        "aria-describedby": description,
+        "aria-invalid": message ? true : children.props["aria-invalid"],
+        onInvalid: (event) => {
+          setNativeError(event.currentTarget.validationMessage)
+          children.props.onInvalid?.(event)
+        },
+        onChange: (event) => {
+          setNativeError("")
+          children.props.onChange?.(event)
+        },
       })}
       {hint && (
         <p id={`${id}-hint`} className="field-hint">
           {hint}
         </p>
       )}
+      {message && <p id={`${id}-error`} className="field-error" role="alert">{message}</p>}
     </div>
   )
 }
