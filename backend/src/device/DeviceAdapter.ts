@@ -13,10 +13,14 @@ export type DeviceSnapshot = {
   doorState: DoorState;
   lockState: LockState;
   buzzerState: BuzzerState;
+  doorOpenedAt?: Date | null;
+  doorAlarmMuted?: boolean;
   observedAt: Date | null;
   receivedAt: Date;
   /** Added by the application boundary; raw adapters may omit it. */
   freshness?: DeviceStateFreshness;
+  /** Door contact and lock output can be current even when the distance reading is uncertain. */
+  doorLockCurrent?: boolean;
   /** A safe logical error code. Transport details must not be included. */
   errorCode?: DeviceStateError;
   unlockReady?: boolean;

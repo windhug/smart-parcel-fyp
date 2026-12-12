@@ -1,5 +1,6 @@
 import {
   cloneElement,
+  useEffect,
   useId,
   useState,
   type ChangeEventHandler,
@@ -60,6 +61,32 @@ export function Avatar({ name }: { name: string }) {
   )
 }
 
+export function PortalSwitch({ href, label, pending, className, ariaLabel }: {
+  href: string
+  label: string
+  pending: string
+  className: string
+  ariaLabel?: string
+}) {
+  const [opening, setOpening] = useState(false)
+  useEffect(() => {
+    const reset = () => setOpening(false)
+    window.addEventListener("pageshow", reset)
+    return () => window.removeEventListener("pageshow", reset)
+  }, [])
+  return (
+    <>
+      <a href={href} className={className} aria-label={opening ? pending : ariaLabel} aria-busy={opening}
+        onClick={(event) => {
+          if (event.button === 0 && !event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey) {
+            setOpening(true)
+          }
+        }}>{opening ? pending : label}</a>
+      <span className="sr-only" role="status">{opening ? pending : ""}</span>
+    </>
+  )
+}
+
 export function Button({
   variant = "primary",
   className = "",
@@ -92,6 +119,7 @@ export function Field({
   error?: string
   children: ReactElement<{
     id?: string
+    value?: string | number | readonly string[]
     "aria-describedby"?: string
     "aria-invalid"?: "true" | "false" | boolean
     onInvalid?: FormEventHandler<HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement>
@@ -100,8 +128,9 @@ export function Field({
 }) {
   const generatedId = useId()
   const id = children.props.id ?? generatedId
-  const [nativeError, setNativeError] = useState("")
-  const message = error || nativeError
+  const [nativeError, setNativeError] = useState<{ value: string; message: string } | null>(null)
+  const value = children.props.value
+  const message = error || (nativeError && (value === undefined || String(value) === nativeError.value) ? nativeError.message : "")
   const description = [
     children.props["aria-describedby"],
     hint && `${id}-hint`,
@@ -123,11 +152,11 @@ export function Field({
         "aria-describedby": description,
         "aria-invalid": message ? true : children.props["aria-invalid"],
         onInvalid: (event) => {
-          setNativeError(event.currentTarget.validationMessage)
+          setNativeError({ value: event.currentTarget.value, message: event.currentTarget.validationMessage })
           children.props.onInvalid?.(event)
         },
         onChange: (event) => {
-          setNativeError("")
+          setNativeError(null)
           children.props.onChange?.(event)
         },
       })}
@@ -162,13 +191,18 @@ export function Alert({
 }
 
 export function StatusBadge({ status }: { status: ParcelStatus }) {
-  const variant = {
-    PENDING: "",
-    VERIFIED: "badge-verified",
-    READY_FOR_COLLECTION: "badge-ready",
-    COLLECTED: "badge-collected",
+  const tone = {
+    PENDING: "amber",
+    VERIFIED: "blue",
+    READY_FOR_COLLECTION: "green",
+    COLLECTED: "plum",
   }[status]
-  return <span className={`badge ${variant}`}>{statusLabels[status]}</span>
+  return (
+    <span className={`badge status-badge tone-${tone}`} data-status={status}>
+      <span className="status-indicator" aria-hidden="true" />
+      {statusLabels[status]}
+    </span>
+  )
 }
 
 export function EmptyState({

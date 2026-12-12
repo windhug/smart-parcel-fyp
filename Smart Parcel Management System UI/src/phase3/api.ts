@@ -1,4 +1,4 @@
-import type { DeviceState, ParcelStatus } from "../phase2/api";
+import type { DeviceState, DoorGuide, ParcelStatus } from "../phase2/api";
 import { requestApi as request } from "../phase2/apiRequest";
 
 export { ApiError as Phase3ApiError } from "../phase2/apiRequest";
@@ -12,11 +12,27 @@ export type CourierSession = {
   accessToken: string;
 };
 
-export type LiveDeliveryStage = "SCAN" | "REJECTED" | "OPEN" | "DEPOSIT" | "CHECKING" | "COMPLETE" | "INCOMPLETE";
+export type LiveDeliveryStage = "SCAN" | "REJECTED" | "OPEN" | "DEPOSIT" | "CHECKING" | "RELOCKING" | "OPEN_TIMEOUT" | "COMPLETE" | "INCOMPLETE";
+export type DeliveryQr = { id: string; expiresAt: string; image: string };
+export type DeliveryQrProgress = {
+  state: "WAITING" | "VERIFYING" | "ACCEPTED" | "REJECTED" | "EXPIRED" | "CANCELLED";
+  cameraReady: boolean;
+  stage?: LiveDeliveryStage;
+  doorGuide?: DoorGuide;
+  openingRemainingMs?: number;
+  errorCode?: string;
+};
 
 export const courierApi = {
   deviceMode: () => request<{ mode: DeviceState["source"] }>("/courier/device-mode"),
   liveDisplay: (signal: AbortSignal) => request<{ stage: LiveDeliveryStage }>("/courier/live-display", { signal }),
+  createDeliveryQr: (trackingNumber: string, requestId: string) => request<DeliveryQr>("/courier/delivery-qr", {
+    method: "POST", body: JSON.stringify({ trackingNumber, requestId }),
+  }),
+  deliveryQrProgress: (id: string, signal: AbortSignal) =>
+    request<DeliveryQrProgress>(`/courier/delivery-qr/${encodeURIComponent(id)}`, { signal }),
+  cancelDeliveryQr: (id: string, keepalive = false) =>
+    request<void>(`/courier/delivery-qr/${encodeURIComponent(id)}/cancel`, { method: "POST", keepalive }),
   verifyQr: (file: File) => request<{
     delivery: { trackingNumber: string };
     session: CourierSession;

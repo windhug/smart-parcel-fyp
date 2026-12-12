@@ -5,76 +5,31 @@ import {
   Brand,
   Button,
   Field,
+  PortalSwitch,
   StatusBadge,
   formatDate,
 } from "../ui/common"
-import { courierApi, Phase3ApiError, type CourierSession, type LiveDeliveryStage } from "./api"
+import { courierApi, Phase3ApiError, type CourierSession } from "./api"
 import useSessionExpired from "../ui/useSessionExpired"
+import LiveCourierFlow from "./LiveCourierFlow"
 
 type Step = "verify" | "door" | "presence" | "close" | "complete"
 
-const liveInstructions = {
-  SCAN: ["Scan the parcel QR", "Keep the whole QR code in front of the box camera."],
-  REJECTED: ["Delivery access was not granted", "Check the parcel label and ask the Resident to confirm registration and box availability."],
-  OPEN: ["Open the box now", "The box granted access. Open the door during the five-second unlock pulse."],
-  DEPOSIT: ["Place the parcel inside", "Place it beneath the sensor, then close the door by hand."],
-  CHECKING: ["Checking the deposit", "Keep the door closed while the box checks for the parcel."],
-  COMPLETE: ["Delivery complete", "The parcel is ready for the Resident to collect."],
-  INCOMPLETE: ["Delivery was not confirmed", "Close the door if it is open and contact the Resident before trying again."],
-  UNAVAILABLE: ["Waiting for the box status", "If the door is open, close it by hand. Check the box connection before continuing."],
-} satisfies Record<LiveDeliveryStage | "UNAVAILABLE", [string, string]>
-
-function CourierHeader({ showSignIn }: { showSignIn: boolean }) {
+function CourierHeader({ showResidentLink }: { showResidentLink: boolean }) {
   return (
     <header className="brand-masthead courier-header">
       <div className="courier-header-inner">
         <Brand caption="Courier delivery" />
-        {showSignIn && <a href="/" className="text-link">Resident sign in</a>}
+        {showResidentLink && <PortalSwitch href="/" className="role-switch" ariaLabel="Switch to Resident" label="Resident" pending="Opening Resident…" />}
       </div>
     </header>
   )
 }
 
-function LiveCourierInstructions() {
-  const [stage, setStage] = useState<LiveDeliveryStage | "UNAVAILABLE">("UNAVAILABLE")
-  useEffect(() => {
-    const controller = new AbortController()
-    let next: number | undefined
-    async function poll() {
-      try {
-        const status = await courierApi.liveDisplay(controller.signal)
-        if (!controller.signal.aborted) setStage(status.stage)
-      } catch {
-        if (!controller.signal.aborted) setStage("UNAVAILABLE")
-      } finally {
-        if (!controller.signal.aborted) next = window.setTimeout(poll, 500)
-      }
-    }
-    void poll()
-    return () => {
-      controller.abort()
-      window.clearTimeout(next)
-    }
-  }, [])
-  const [title, instruction] = liveInstructions[stage]
-
-  return (
-    <>
-      <div role="status" aria-atomic="true">
-        <h1>{title}</h1>
-        <p className="courier-instruction">{instruction}</p>
-      </div>
-      {stage === "SCAN" && (
-        <p className="courier-scan-tip">
-          <strong>Label reflecting sunlight?</strong> Shade it or tilt it slightly. Keep the code visible.
-        </p>
-      )}
-    </>
-  )
-}
-
 export default function CourierDeliveryApp() {
   const [deviceMode, setDeviceMode] = useState<DeviceState["source"] | null>(null)
+  const [modeFailed, setModeFailed] = useState(false)
+  const [modeAttempt, setModeAttempt] = useState(0)
   const rehearsal = deviceMode === "MOCK" && new URLSearchParams(window.location.search).get("rehearsal") === "1"
   const [trackingNumber, setTrackingNumber] = useState("")
   const [session, setSession] = useState<CourierSession | null>(null)
@@ -98,10 +53,10 @@ export default function CourierDeliveryApp() {
     void courierApi.deviceMode().then(({ mode }) => {
       if (active) setDeviceMode(mode)
     }).catch(() => {
-      if (active) setDeviceMode("NOT_CONFIGURED")
+      if (active) setModeFailed(true)
     })
     return () => { active = false }
-  }, [])
+  }, [modeAttempt])
 
   async function verify(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
@@ -222,14 +177,23 @@ export default function CourierDeliveryApp() {
           : accessExpired ? "Close the box door"
             : action?.title
 
-  if (deviceMode === null || deviceMode === "DEVICE") return (
+  if (deviceMode === null || deviceMode === "DEVICE" || deviceMode === "NOT_CONFIGURED") return (
     <main className="courier-page">
-      <CourierHeader showSignIn />
+      <CourierHeader showResidentLink />
       <div className="courier-wrap">
         <section className="panel courier-card">
-          {deviceMode === null ? (
-            <h1 role="status">Loading delivery mode…</h1>
-          ) : <LiveCourierInstructions />}
+          {deviceMode === "DEVICE" ? <LiveCourierFlow /> : modeFailed || deviceMode === "NOT_CONFIGURED" ? (
+            <div className="courier-delivery-feedback">
+              <Alert kind="error">Could not connect to the box. Ask the Resident to check Live Box and try again.</Alert>
+              <Button variant="secondary" onClick={() => {
+                setDeviceMode(null)
+                setModeFailed(false)
+                setModeAttempt(attempt => attempt + 1)
+              }}>Retry connection</Button>
+            </div>
+          ) : (
+            <p className="inline-progress" role="status">Checking box connection…</p>
+          )}
         </section>
       </div>
     </main>
@@ -237,9 +201,9 @@ export default function CourierDeliveryApp() {
 
   return (
     <main className="courier-page">
-      <CourierHeader showSignIn={step === "verify"} />
+      <CourierHeader showResidentLink={step === "verify"} />
       <div className="courier-wrap">
-        <section className="panel courier-card">
+        <section className="panel courier-card page-arrival" key={step}>
           <div className="courier-title">
             {step === "complete" && (
               <svg className="delivery-check" width="38" height="38" viewBox="0 0 24 24" aria-hidden="true" focusable="false">

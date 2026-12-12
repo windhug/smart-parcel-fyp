@@ -1,4 +1,15 @@
 import type { DeviceSnapshot } from "../device/DeviceAdapter.js";
+import type { AccessSession } from "../generated/prisma/client.js";
+
+type PickupAttempt = Pick<AccessSession, "status" | "awaitingConfirmation" | "failureReason" | "doorOpenedAt" | "doorClosedAt">;
+
+export function canConfirmPickupManually(session: PickupAttempt): boolean {
+  if (!session.doorOpenedAt || !session.doorClosedAt || session.doorClosedAt <= session.doorOpenedAt) return false;
+  return session.status === "ACTIVE" ||
+    (session.status === "COMPLETED" && session.awaitingConfirmation) ||
+    (session.status === "FAILED" && session.failureReason === "REMOVAL_NOT_CONFIRMED") ||
+    (session.status === "EXPIRED" && session.failureReason === "SESSION_EXPIRED");
+}
 
 export type BoxAssessment = {
   available: boolean;

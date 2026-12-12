@@ -37,7 +37,10 @@ export type CollectionSessionSummary = {
   status: "ACTIVE" | "COMPLETED" | "EXPIRED" | "CANCELLED" | "FAILED";
   expiresAt: string;
   awaitingConfirmation: boolean;
+  manualConfirmationAvailable?: boolean;
+  missedOpening?: boolean;
   doorOpenedAt: string | null;
+  doorClosedAt?: string | null;
   parcelRemovedAt: string | null;
   lockSucceededAt: string | null;
 };
@@ -62,8 +65,22 @@ export type DeviceState = {
   observedAt: string | null;
   receivedAt: string;
   freshness: "CURRENT" | "STALE" | "UNKNOWN";
+  doorLockCurrent?: boolean;
   errorCode: "NOT_CONFIGURED" | "READ_FAILED" | "DISCONNECTED" | null;
+  doorGuide?: DoorGuide;
+  unlockReady?: boolean;
 };
+
+export type DoorGuide = {
+  door: "OPEN" | "CLOSED" | "UNKNOWN";
+  alarm: "ON" | "OFF" | "MUTED" | "UNKNOWN";
+  alarmDelayMs: number;
+  remainingMs: number | null;
+  checkedAt: string;
+};
+
+export type OpeningTime = { remainingMs: number; checkedAt: string };
+export type ObservedOpeningTime = OpeningTime & { localStartedAt: number };
 
 export type BoxAvailability = {
   available: boolean;
@@ -79,7 +96,7 @@ export const api = {
       method: "POST",
       body: JSON.stringify(input),
     }),
-  login: (input: { email: string; password: string }) =>
+  login: (input: { email: string; password: string; rememberMe?: boolean }) =>
     request<{ resident: Resident }>("/auth/login", {
       method: "POST",
       body: JSON.stringify(input),
@@ -88,6 +105,7 @@ export const api = {
   logout: () => request<void>("/auth/logout", { method: "POST" }),
   parcels: () => request<{ parcels: Parcel[] }>("/parcels"),
   parcel: (id: string) => request<{ parcel: ParcelDetail }>(`/parcels/${encodeURIComponent(id)}`),
+  deleteParcel: (id: string) => request<void>(`/parcels/${encodeURIComponent(id)}`, { method: "DELETE" }),
   createParcel: (input: {
     trackingNumber: string;
     senderName: string;
@@ -105,8 +123,14 @@ export const api = {
   markAllNotificationsRead: () =>
     request<{ updatedCount: number }>("/notifications/read-all", { method: "POST" }),
   profile: () => request<{ resident: Resident }>("/profile"),
-  updateProfile: (input: { fullName?: string; email?: string; telegramChatId?: string | null }) =>
-    request<{ resident: Resident }>("/profile", { method: "PATCH", body: JSON.stringify(input) }),
+  startTelegram: () => request<{ key: string; bot: string }>("/profile/telegram", {
+    method: "POST", body: JSON.stringify({ action: "start" }),
+  }),
+  checkTelegram: (key: string, signal: AbortSignal) => request<{ label: string | null }>("/profile/telegram", {
+    method: "POST", body: JSON.stringify({ action: "check", key }), signal,
+  }),
+  updateProfile: (input: { fullName?: string; email?: string; telegramChatId?: null; telegramLink?: string }) =>
+    request<{ resident: Resident; testAccepted?: boolean }>("/profile", { method: "PATCH", body: JSON.stringify(input) }),
   deviceState: () => request<{
     deviceState: DeviceState;
     lastKnownDeviceState: DeviceState | null;
@@ -114,8 +138,9 @@ export const api = {
     mockControlsEnabled: boolean;
   }>("/device-state"),
   startCollection: (parcelId: string) => request<{
-    session: { id: string; type: "COLLECTION"; status: string; expiresAt: string; awaitingConfirmation: boolean };
+    session: { id: string; type: "COLLECTION"; status: CollectionSessionSummary["status"]; expiresAt: string; awaitingConfirmation: boolean };
     parcel: { id: string; trackingNumber: string; status: ParcelStatus };
+    openingTime?: OpeningTime;
   }>(`/parcels/${encodeURIComponent(parcelId)}/collection`, { method: "POST" }),
   collectionEvent: (sessionId: string, event: "DOOR_OPEN" | "PARCEL_REMOVED" | "DOOR_CLOSED") =>
     request<{
@@ -125,9 +150,9 @@ export const api = {
       message?: string;
       deviceState?: DeviceState;
     }>(`/collection-sessions/${encodeURIComponent(sessionId)}/events`, { method: "POST", body: JSON.stringify({ event }) }),
-  confirmCollection: (parcelId: string, sessionId: string) => request<{ parcelStatus: ParcelStatus; completedAt: string }>(
+  confirmCollection: (parcelId: string, sessionId: string, confirmRemoved = false) => request<{ parcelStatus: ParcelStatus; completedAt: string }>(
     `/parcels/${encodeURIComponent(parcelId)}/collection/confirm`,
-    { method: "POST", body: JSON.stringify({ sessionId }) },
+    { method: "POST", body: JSON.stringify({ sessionId, confirmRemoved }) },
   ),
   initializeMockBox: () => request<{ deviceState: DeviceState; boxAvailability: BoxAvailability; simulated: true }>(
     "/mock-device/initialize-empty-box",

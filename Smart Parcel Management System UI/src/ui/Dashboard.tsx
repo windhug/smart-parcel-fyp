@@ -49,6 +49,8 @@ export default function Dashboard({
   const readyParcels = parcels.filter((parcel) => parcel.status === "READY_FOR_COLLECTION")
   const readyParcel = readyParcels.length === 1 ? readyParcels[0] : undefined
   const { state, unavailable } = deviceProps
+  const checkPickup = readyParcel && state?.source === "DEVICE" && state?.freshness === "CURRENT" &&
+    !unavailable && !state.parcelPresent && state.doorState === "CLOSED" && state.lockState === "LOCKED"
   let boxSummary = "No current box report"
   if (
     !unavailable && state?.freshness === "CURRENT" &&
@@ -78,9 +80,10 @@ export default function Dashboard({
           <div className="collection-task-main">
             <StatusBadge status="READY_FOR_COLLECTION" />
             <h2 id="collection-task-title">
-              {readyParcel ? "Parcel awaiting collection" : `${readyParcels.length} parcels awaiting collection`}
+              {checkPickup ? "Have you taken your parcel?" : readyParcel ? "Parcel awaiting collection" : `${readyParcels.length} parcels awaiting collection`}
             </h2>
             {readyParcel && <p className="mono">{readyParcel.trackingNumber}</p>}
+            {checkPickup && <p>The box looks empty. Check your pickup before the next delivery.</p>}
           </div>
           <div className="collection-task-footer">
             <div>
@@ -88,7 +91,7 @@ export default function Dashboard({
               <p>{boxSummary}</p>
             </div>
             {readyParcel ? (
-              <Button onClick={() => onOpen(readyParcel)}>View collection details</Button>
+              <Button onClick={() => onOpen(readyParcel)}>{checkPickup ? "Review pickup" : "View collection details"}</Button>
             ) : (
               <Button onClick={onSeeReadyParcels}>View parcels ready for collection</Button>
             )}

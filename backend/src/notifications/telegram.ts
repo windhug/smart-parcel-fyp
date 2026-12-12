@@ -1,5 +1,11 @@
 import type { NotificationCategory, PrismaClient } from "../generated/prisma/client.js";
 
+// This application sends only to a Resident's private numeric chat.
+export function privateTelegramId(value: unknown): string | null {
+  if (typeof value !== "string" || !/^[1-9][0-9]{0,15}$/.test(value)) return null;
+  return Number.isSafeInteger(Number(value)) ? value : null;
+}
+
 export interface TelegramSender {
   sendMessage(destinationId: string, message: string): Promise<void>;
 }
@@ -43,7 +49,8 @@ export async function dispatchTelegramAlert(
       where: { id: input.residentId },
       select: { telegramChatId: true },
     });
-    if (!resident?.telegramChatId) return;
+    const destination = privateTelegramId(resident?.telegramChatId);
+    if (!destination) return;
 
     const createdAt = now();
     const notification = await database.notification.create({
@@ -61,7 +68,7 @@ export async function dispatchTelegramAlert(
     });
 
     try {
-      await sender.sendMessage(resident.telegramChatId, input.message);
+      await sender.sendMessage(destination, input.message);
       await database.notification.update({
         where: { id: notification.id },
         data: { status: "SENT", sentAt: now() },

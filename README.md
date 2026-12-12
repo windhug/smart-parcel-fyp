@@ -1,6 +1,27 @@
-# Smart Parcel Management System
+# Parcel Guardian
 
-**Windows presentation:** Double-click [Parcel Guardian.cmd](Parcel%20Guardian.cmd). **Start Rehearsal** runs the Resident-to-Courier workflow with simulated hardware and an isolated database. **Start Live Box** runs the same roles with the calibrated PG1 board, real camera verification and the Courier page's live delivery progress. See [Presentation Quick Start](docs/PARCEL_GUARDIAN_PRESENTATION.txt) for setup and testing.
+Parcel Guardian is a single-compartment smart parcel box with a Resident website, an accountless Courier flow and a Windows control panel.
+
+## First run on Windows
+
+For a software-only demonstration, use an extracted copy or a fresh clone. The following PowerShell commands were checked with Node.js 24.22.0 and pnpm 12.14.0. Run them in the project root and stop if any command fails.
+
+```powershell
+Set-Location backend
+pnpm.cmd install --frozen-lockfile
+pnpm.cmd run db:generate
+Set-Location "..\Smart Parcel Management System UI"
+pnpm.cmd install --frozen-lockfile
+pnpm.cmd run build
+Set-Location ..
+& '.\Parcel Guardian.cmd'
+```
+
+Choose **Start Rehearsal**. The panel supplies a practice login, sample parcel and QR cards. Rehearsal uses an isolated database and does not require USB devices, a Telegram bot or a public website. Keep port 3000 free. For a physical trial, initialize the database and follow the [presentation guide](docs/PARCEL_GUARDIAN_PRESENTATION.txt) on the PC plugged into the box.
+
+**Windows presentation:** Double-click [Parcel Guardian.cmd](Parcel%20Guardian.cmd). Plug in both USB cables and click **Start Live Box** to run the real box. The launcher checks the connections and opens the Resident website when it is ready. **Start Rehearsal** runs the same roles using a practice box and sample parcels. Use **Tools** for first-time box setup and [Presentation Quick Start](docs/PARCEL_GUARDIAN_PRESENTATION.txt) for setup and testing.
+
+If the camera is unplugged or fails its startup check, **Start Live Box** can still open Resident on the PC connected to the lock board. Sign in with the box-owner account and use **Home → Guardian Box → Unlock box for 5 seconds**. For deliveries and phone sharing, reconnect the camera, then stop and start Live Box.
 
 This repository contains the software prototype for the FYP **IoT-Based Smart Delivery and Secure Storage System**. A Resident can create an account, register and track expected parcels, receive website notifications, and complete a collection workflow. A Courier can verify a controlled parcel identifier and follow a temporary delivery flow without an account. The web workflows support development mock mode and an opt-in local USB hardware mode. See [Parcel Guardian integration and demo checklist](docs/PARCEL_GUARDIAN_INTEGRATION.md) for calibration, launch, and software versus physical verification.
 
@@ -11,13 +32,16 @@ The MVP has four parcel statuses: `PENDING`, `VERIFIED`, `READY_FOR_COLLECTION`,
 ```text
 backend/                             Express API, Prisma schema/migrations, SQLite database
 Smart Parcel Management System UI/   React + Vite Resident and Courier applications
-docs/                                Validation plan and blank user-assessment template
+docs/                                Presentation guide, validation plan and assessment template
 hardware/                            ESP32 bench sketches and local USB demo scripts
 prompt/                              Approved PRD, architecture, and design specification
 PROJECT_HANDOFF.md                   Current implementation and safety decisions
 PROJECT_PROGRESS.md                  Dated implementation and verification history
+Parcel Guardian.cmd                  Starts the control panel for Rehearsal and Live Box
+Set-Guardian-Owner.cmd               Sets the local box owner
+Set-Guardian-Telegram.cmd            Configures the optional Telegram bot
 Start-SmartParcel.cmd                Opens local development server windows
-Start-QR-Unlock-Demo.cmd             Starts the single-scan physical lock demo
+Start-QR-Unlock-Demo.cmd             Legacy bench demo, outside the verified Courier flow
 ```
 
 There is no `package.json` at the repository root. Install dependencies and run commands from `backend/` or `Smart Parcel Management System UI/` as shown below.
@@ -64,7 +88,7 @@ Get-ChildItem .\backend\package.json, '.\Smart Parcel Management System UI\packa
 
 ## Install dependencies
 
-Install each application separately. Do not run `pnpm install` from the repository root.
+Install each application separately. Do not run `pnpm install` from the repository root. Keep both lockfiles and both `pnpm-workspace.yaml` files. A clean Windows extraction was checked with Node.js 24.22.0, pnpm 12.14.0 and `pnpm.cmd install --frozen-lockfile` in each folder.
 
 ```powershell
 Set-Location .\backend
@@ -86,7 +110,7 @@ Create the backend's local environment file from the safe example:
 Copy-Item .\backend\.env.example .\backend\.env
 ```
 
-The example configures `NODE_ENV=development`, `PORT=3000`, and `DATABASE_URL=file:./dev.db`. The development timing values in that file are provisional; they are not finalized hardware requirements. `TELEGRAM_BOT_TOKEN` is optional. Leave Telegram unconfigured unless you have a bot token, and keep any real token only in `backend\.env`.
+The example configures `NODE_ENV=development`, `PORT=3000`, and `DATABASE_URL=file:./dev.db`. The development timing values in that file are provisional; they are not finalized hardware requirements. `TELEGRAM_BOT_TOKEN` is optional. For the Windows launcher, use the encrypted setup below. Keep all tokens out of source control and Resident profiles.
 
 The example deliberately sets `ENABLE_MOCK_DEVICE_EVENTS=false`. The startup script enables it only in the development server process. For a manually started backend, set the two development values in that PowerShell window before starting the API; they are not written to `.env` or the Windows environment:
 
@@ -108,7 +132,7 @@ pnpm.cmd run db:generate
 pnpm.cmd run db:deploy
 ```
 
-These validate the Prisma schema, generate the Prisma client, and apply the four committed migrations. With the example database URL, the local development database is **`backend\dev.db`**. The file is ignored by Git. The migrations are kept in `backend\prisma\migrations\`.
+These validate the Prisma schema, generate the Prisma client, and apply the migrations in this checkout. With the example database URL, the local development database is **`backend\dev.db`**. The file is ignored by Git. The migrations are kept in `backend\prisma\migrations\`.
 
 `DATABASE_URL=file:./dev.db` is relative to the backend working folder used by the project commands. Keep the same URL when running the API and Prisma tools so they use the same database.
 
@@ -179,7 +203,14 @@ The script checks the project folders, Node.js, pnpm, installed dependencies, an
 
 The Resident sign-in page provides **Forgot password?**. Configure `PUBLIC_APP_URL`, `RESEND_API_KEY`, and `PASSWORD_RESET_FROM` in the server environment and apply the migrations to send one-time email links. The sender needs a domain verified with the email provider. Each link expires after 30 minutes and a successful reset ends existing Resident sessions.
 
-For Telegram delivery, configure the project bot with `TELEGRAM_BOT_TOKEN`, start the bot from your Telegram account, and save the private chat's numeric ID in the Resident profile. Keep provider keys in the environment.
+### Telegram notifications
+
+1. The box owner creates a dedicated bot with [BotFather](https://t.me/BotFather). Use a bot that has no webhook or other service reading its updates. Keep its token private. Replace a disclosed token using BotFather before continuing.
+2. On the Windows PC plugged into the box, run `Set-Guardian-Telegram.cmd`. Paste the token into the masked field, choose **Check bot** and verify the name. Choose **Save** to store the token protected by the current Windows account in the ignored local settings folder. Close the old control panel while the box is idle, reopen `Parcel Guardian.cmd` and start Live Box. Rehearsal leaves Telegram off. Direct server launches use the private environment variable `TELEGRAM_BOT_TOKEN`.
+3. Each Resident signs in and chooses **Profile** → **Connect Telegram**. On a PC, scan the QR with the phone camera. On a phone, choose **Open Telegram**. Tap **Start** in the bot's private chat and return to the same browser tab within five minutes. If the app does not open, expand **Start button not working?** and send the entire copied command in a private chat with the named bot. Choose **Get a new link** if the previous one was shared. Confirm the displayed Telegram name with **Connect and send test** only if it is yours. Verify the test in Telegram. No chat ID, phone number or token is needed on the website.
+4. To stop alerts, choose **Disconnect Telegram** and confirm **Turn off alerts**. Website notifications continue. A successful Bot API reply alone does not confirm that a person received a notification on their phone.
+
+If the connection link expires, create another. The server keeps pending connections in memory and a restart invalidates them. Never share a connection link. A bot needs a dedicated update queue because the app uses [Telegram getUpdates](https://core.telegram.org/bots/api#getupdates) while participants connect.
 
 To enable local owner controls, run `Set-Guardian-Owner.cmd` on the computer attached to the box and select an existing Resident by email. After restarting Live Box, that account can request a five-second manual unlock or silence an open-door buzzer until the door closes. The server checks the configured account and current box state, and manual actions do not advance parcel statuses.
 
@@ -268,13 +299,13 @@ The database may contain Resident email addresses and parcel records. Store back
 
 Local development uses Vite's development server, the Express API, SQLite, and optional mock events. The mock flag is disabled by default in `.env.example`. Production behavior must keep `NODE_ENV=production` and leave mock-event controls disabled; Resident cookies are Secure outside development/test, so production requires HTTPS.
 
-**Deployment is not configured or tested.** Before making the Resident application available online, the project still needs:
+**Invitation sharing** runs from the PC plugged into the box. The control panel can share the Resident and Courier website over HTTPS while that PC is online. See the [presentation guide](docs/PARCEL_GUARDIAN_PRESENTATION.txt) for the invitation flow. A standalone hosted production service would still need the following work.
 
 - a production build/release process and a production API URL or reverse-proxy rule for `/api` (the current Vite proxy is development-only);
 - HTTPS, secure secret storage, domain/cookie configuration, logging, backups, and a reviewed recovery process;
 - persistent database storage. The current SQLite database is a single local file; a host with an ephemeral filesystem would lose it on restart/redeploy. A single backend instance needs one durable writable volume and tested backups. Multiple instances need a replicated/shared database design or a planned migration to a managed database; changing `DATABASE_URL` alone does not replace the SQLite adapter;
 - a decision about hosting and data retention, with account and parcel data handled as private data;
-- physical ESP32 integration and validation if the online system is expected to control a real box. Hardware remains pending.
+- a validated connection from the hosted service to the local ESP32 hardware. The current prototype uses local USB connections.
 
 Potential approaches to evaluate later are a Node application host with durable disk storage (for example, [Render persistent disks](https://render.com/docs/disks) or [Fly.io Volumes](https://docs.fly.io/volumes/overview/)) plus a static frontend host/reverse proxy, a virtual private server with managed backups, or a managed database after the backend is migrated and tested for it. Host volumes have platform-specific placement and replication limits; they are not a backup plan by themselves. No provider has been selected, and nothing has been deployed or purchased.
 

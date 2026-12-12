@@ -1,9 +1,14 @@
-import { defineConfig, type HtmlTagDescriptor, type ViteDevServer } from 'vite'
+import { defineConfig, searchForWorkspaceRoot, type HtmlTagDescriptor, type ViteDevServer } from 'vite'
 import react from '@vitejs/plugin-react'
 import tailwindcss from '@tailwindcss/vite'
 import path from 'node:path'
+import { readFile } from 'node:fs/promises'
+import { createRequire } from 'node:module'
 
 import siteConfiguration from './.figma/make/site.json'
+
+const trackingModel = createRequire(import.meta.url).resolve('@tesseract.js-data/eng/4.0.0_best_int/eng.traineddata.gz')
+const trackingModelPath = 'assets/tracking-ocr-v6/eng.traineddata.gz'
 
 // Vite config — https://vitejs.dev/config/
 export default defineConfig(({ mode }) => {
@@ -19,6 +24,21 @@ export default defineConfig(({ mode }) => {
     plugins: [
       react(),
       tailwindcss(),
+      {
+        name: 'tracking-ocr-model',
+        async generateBundle() {
+          this.emitFile({ type: 'asset', fileName: trackingModelPath, source: await readFile(trackingModel) })
+        },
+        configureServer(server) {
+          server.middlewares.use('/' + trackingModelPath, async (_request, response, next) => {
+            try {
+              const model = await readFile(trackingModel)
+              response.setHeader('Content-Type', 'application/gzip')
+              response.end(model)
+            } catch (error) { next(error) }
+          })
+        },
+      },
       figmaSiteConfiguration(siteConfiguration),
       figmaErrorOverlayReplay(),
       figmaReactRefreshBoundaryFallback(),
@@ -33,6 +53,7 @@ export default defineConfig(({ mode }) => {
       host: '0.0.0.0',
       port: parseInt(process.env.PORT || '8443'),
       strictPort: true,
+      fs: { allow: [searchForWorkspaceRoot(__dirname), path.resolve(__dirname, '../backend/src/ocr/trackingText.ts')] },
       proxy: {
         '/api': 'http://127.0.0.1:3000',
       },

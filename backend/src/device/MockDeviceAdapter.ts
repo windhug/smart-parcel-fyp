@@ -17,6 +17,7 @@ export class MockDeviceAdapter implements DeviceAdapter {
   private state: DeviceSnapshot;
   private manualPulse: ReturnType<typeof setTimeout> | null = null;
   private doorAlarmMuted = false;
+  private doorOpenedAt: Date | null = null;
 
   constructor(options: MockDeviceAdapterOptions = {}) {
     this.now = options.now ?? (() => new Date());
@@ -36,13 +37,20 @@ export class MockDeviceAdapter implements DeviceAdapter {
   async readState(): Promise<DeviceSnapshot> {
     return {
       ...this.state,
+      doorOpenedAt: this.doorOpenedAt,
+      doorAlarmMuted: this.doorAlarmMuted,
       observedAt: this.state.observedAt ? new Date(this.state.observedAt) : null,
       receivedAt: new Date(this.state.receivedAt),
     };
   }
 
   setState(state: Partial<DeviceSnapshot>): void {
-    if (state.doorState === "CLOSED") this.doorAlarmMuted = false;
+    if (state.doorState === "CLOSED") {
+      this.doorAlarmMuted = false;
+      this.doorOpenedAt = null;
+    } else if (state.doorState === "OPEN" && this.state.doorState !== "OPEN") {
+      this.doorOpenedAt = this.now();
+    }
     const reportedStateChanged = [
       "connectionStatus",
       "parcelPresent",

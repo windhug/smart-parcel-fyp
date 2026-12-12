@@ -1,196 +1,84 @@
 import { useEffect, useRef, useState, type FormEvent } from "react"
-import type { Resident, WebsiteNotification, api } from "../phase2/api"
+import TelegramSettings from "./TelegramSettings"
+import type { Resident, api } from "../phase2/api"
 import { ApiError } from "../phase2/apiRequest"
 import {
   Alert,
   Avatar,
   Button,
-  EmptyState,
   Field,
   PageHeading,
   formatDate,
 } from "./common"
 
-export function NotificationsPage({
-  notifications,
-  onMark,
-  onMarkAll,
-}: {
-  notifications: WebsiteNotification[]
-  onMark: (id: string, read: boolean) => Promise<boolean>
-  onMarkAll: () => Promise<boolean>
-}) {
-  const [filter, setFilter] = useState<"ALL" | "UNREAD">("ALL")
-  const pendingRef = useRef(new Set<string>())
-  const markAllRef = useRef(false)
-  const selectedFilterRef = useRef<HTMLButtonElement>(null)
-  const [pending, setPending] = useState<Set<string>>(new Set())
-  const [markingAll, setMarkingAll] = useState(false)
-  const [feedback, setFeedback] = useState("")
-
-  async function mark(id: string, read: boolean, button: HTMLButtonElement) {
-    if (markAllRef.current || pendingRef.current.has(id)) return
-    const restoreFocus = read && filter === "UNREAD" && document.activeElement === button
-    pendingRef.current.add(id)
-    setPending(new Set(pendingRef.current))
-    setFeedback("Updating notification…")
-    try {
-      const updated = await onMark(id, read)
-      setFeedback(updated ? `Notification marked as ${read ? "read" : "unread"}.` : "Notification could not be updated. See the error message.")
-      if (updated && restoreFocus) selectedFilterRef.current?.focus()
-    } finally {
-      pendingRef.current.delete(id)
-      setPending(new Set(pendingRef.current))
-    }
-  }
-
-  async function markAll(button: HTMLButtonElement) {
-    if (markAllRef.current || pendingRef.current.size) return
-    const restoreFocus = document.activeElement === button
-    markAllRef.current = true
-    setMarkingAll(true)
-    setFeedback("Marking all notifications as read…")
-    try {
-      const updated = await onMarkAll()
-      setFeedback(updated ? "All notifications marked as read." : "Notifications could not be updated. See the error message.")
-      if (updated && restoreFocus) selectedFilterRef.current?.focus()
-    } finally {
-      markAllRef.current = false
-      setMarkingAll(false)
-    }
-  }
-  const visible =
-    filter === "UNREAD"
-      ? notifications.filter((item) => !item.readAt)
-      : notifications
-  const unread = notifications.filter((item) => !item.readAt).length
-  return (
-    <div className="max-w-[1000px]">
-      <PageHeading
-        title="Notifications"
-        description="Delivery, collection and account updates."
-        action={
-          <Button
-            variant="secondary"
-            onClick={(event) => markAll(event.currentTarget)}
-            disabled={unread === 0 || markingAll || pending.size > 0}
-            aria-busy={markingAll}
-          >
-            {markingAll ? "Marking all as read…" : "Mark all as read"}
-          </Button>
-        }
-      />
-      <div className="tabs" aria-label="Notification filters">
-        {(["ALL", "UNREAD"] as const).map((value) => (
-          <button
-            key={value}
-            ref={value === filter ? selectedFilterRef : undefined}
-            aria-pressed={filter === value}
-            onClick={() => setFilter(value)}
-          >
-            {value === "ALL"
-              ? `All (${notifications.length})`
-              : `Unread (${unread})`}
-          </button>
-        ))}
-      </div>
-      <p className="sr-only" role="status">{feedback}</p>
-      <section className="panel notification-list">
-        {visible.length ? (
-          visible.map((item) => (
-            <article
-              key={item.id}
-              className={`notification-item ${
-                item.readAt ? "" : "notification-unread"
-              }`}
-            >
-              <div className="notification-heading">
-                <h2>{item.title}</h2>
-                <time>{formatDate(item.createdAt, true)}</time>
-              </div>
-              <p className="notification-message">{item.message}</p>
-              <div className="notification-actions">
-                <span className="badge">{item.category.toLowerCase()}</span>
-                <span className="text-small text-muted">
-                  {item.readAt ? "Read" : "Unread"}
-                </span>
-                <button
-                  className="text-link"
-                  onClick={(event) => mark(item.id, !item.readAt, event.currentTarget)}
-                  disabled={markingAll || pending.has(item.id)}
-                  aria-busy={pending.has(item.id)}
-                >
-                  {pending.has(item.id) ? "Updating…" : item.readAt ? "Mark unread" : "Mark as read"}
-                </button>
-              </div>
-            </article>
-          ))
-        ) : (
-          <EmptyState
-            title={
-              filter === "UNREAD"
-                ? "No unread notifications"
-                : "No notifications"
-            }
-            message="Updates will appear when parcel events are recorded."
-          />
-        )}
-      </section>
-    </div>
-  )
-}
+type ProfileChanges = Parameters<typeof api.updateProfile>[0]
 
 export function ProfilePage({
   resident,
   onSave,
+  onLogout,
+  onHome,
 }: {
   resident: Resident
-  onSave: (input: Parameters<typeof api.updateProfile>[0]) => Promise<void>
+  onSave: (input: ProfileChanges) => Promise<boolean | undefined>
+  onLogout: () => Promise<void>
+  onHome: () => void
 }) {
   const [fullName, setFullName] = useState(resident.fullName)
   const [email, setEmail] = useState(resident.email)
-  const [telegramChatId, setTelegramChatId] = useState(
-    resident.telegramChatId ?? "",
-  )
   const [saving, setSaving] = useState(false)
-  const [error, setError] = useState("")
   const [saved, setSaved] = useState(false)
   const [emailError, setEmailError] = useState("")
+  const [pending, setPending] = useState<ProfileChanges | null>(null)
+  const [saveError, setSaveError] = useState("")
+  const dialog = useRef<HTMLDialogElement>(null)
+  const cancel = useRef<HTMLButtonElement>(null)
+  const emailInput = useRef<HTMLInputElement>(null)
   useEffect(() => {
     setFullName(resident.fullName)
     setEmail(resident.email)
-    setTelegramChatId(resident.telegramChatId ?? "")
-  }, [resident.fullName, resident.email, resident.telegramChatId])
+  }, [resident.fullName, resident.email])
 
-  async function submit(event: FormEvent<HTMLFormElement>) {
+  useEffect(() => {
+    if (!pending || dialog.current?.open) return
+    dialog.current?.showModal()
+    cancel.current?.focus()
+  }, [pending])
+
+  const changes: ProfileChanges = {}
+  if (fullName.trim() !== resident.fullName) changes.fullName = fullName.trim()
+  if (email.trim().toLowerCase() !== resident.email) changes.email = email.trim().toLowerCase()
+  const hasChanges = Object.keys(changes).length > 0
+  const review = [
+    { label: "Full name", previous: resident.fullName, next: pending?.fullName },
+    { label: "Email", previous: resident.email, next: pending?.email },
+  ].filter(field => field.next !== undefined)
+
+  function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
-    const form = event.currentTarget
-    setError("")
+    if (!hasChanges || pending || saving) return
     setEmailError("")
+    setSaveError("")
     setSaved(false)
+    setPending(changes)
+  }
+
+  async function confirmChanges() {
+    if (!pending || saving) return
     setSaving(true)
-    const changes: Parameters<typeof api.updateProfile>[0] = {}
-    if (fullName.trim() !== resident.fullName)
-      changes.fullName = fullName.trim()
-    if (email.trim().toLowerCase() !== resident.email)
-      changes.email = email.trim()
-    if (telegramChatId.trim() !== (resident.telegramChatId ?? ""))
-      changes.telegramChatId = telegramChatId.trim() || null
+    setSaveError("")
     try {
-      if (Object.keys(changes).length) await onSave(changes)
+      await onSave(pending)
+      dialog.current?.close()
       setSaved(true)
-    } catch (saveError) {
-      const input = form.elements.namedItem("email") as HTMLInputElement | null
-      if (form.isConnected && input?.value.trim().toLowerCase() === email.trim().toLowerCase() &&
-        saveError instanceof ApiError && saveError.status === 409 && saveError.code === "EMAIL_ALREADY_REGISTERED") {
-        setEmailError(saveError.message)
-        input.focus()
+    } catch (failure) {
+      if (failure instanceof ApiError && failure.status === 409 && failure.code === "EMAIL_ALREADY_REGISTERED") {
+        setEmailError(failure.message)
+        dialog.current?.close()
+        emailInput.current?.focus()
+      } else {
+        setSaveError(failure instanceof Error ? failure.message : "Could not update profile.")
       }
-      setError(
-        saveError instanceof Error
-          ? saveError.message
-          : "Could not update profile.",
-      )
     } finally {
       setSaving(false)
     }
@@ -198,10 +86,14 @@ export function ProfilePage({
 
   return (
     <div className="max-w-[800px]">
-      <PageHeading title="Profile" description="Resident account details." />
+      <PageHeading title="Profile" description="Resident account details." action={
+        <Button className="profile-mobile-sign-out" variant="secondary" onClick={onLogout}>Sign out</Button>
+      } />
       <form onSubmit={submit} className="panel panel-body">
         <div className="flex items-center gap-3 mb-6 pb-5 border-b border-border">
-          <Avatar name={resident.fullName} />
+          <button type="button" className="profile-home" aria-label="Go to Home" title="Go to Home" onClick={onHome}>
+            <Avatar name={resident.fullName} />
+          </button>
           <div>
             <p className="font-semibold break-words">{resident.fullName}</p>
             <p className="text-xs text-muted">
@@ -225,6 +117,7 @@ export function ProfilePage({
           </Field>
           <Field label="Email" error={emailError}>
             <input
+              ref={emailInput}
               name="email"
               className="field-input"
               required
@@ -239,46 +132,34 @@ export function ProfilePage({
             />
           </Field>
         </div>
-        <div className="mt-7 pt-6 border-t border-border">
-          <h2 className="section-title mb-1">Telegram notifications</h2>
-          <p className="text-xs text-muted mb-4">
-            Optional. Bot setup and destination verification are handled
-            separately for the prototype.
-          </p>
-          <div className="max-w-[360px]">
-            <Field
-              label="Telegram chat ID"
-              optional
-              hint="Start the project bot first, then use the numeric chat ID for your private chat."
-            >
-              <input
-                className="field-input"
-                maxLength={128}
-                value={telegramChatId}
-                onChange={(event) => {
-                  setTelegramChatId(event.target.value)
-                  setSaved(false)
-                }}
-              />
-            </Field>
-          </div>
-        </div>
-        {error && (
-          <div className="mt-5">
-            <Alert kind="error">{error}</Alert>
-          </div>
-        )}
         {saved && (
           <div className="mt-5">
             <Alert kind="success">Profile saved.</Alert>
           </div>
         )}
         <div className="form-actions">
-          <Button type="submit" disabled={saving}>
-            {saving ? "Saving…" : "Save changes"}
-          </Button>
+          <Button type="submit" disabled={!hasChanges || saving}>Save changes</Button>
         </div>
       </form>
+      <TelegramSettings chat={resident.telegramChatId} disabled={saving || hasChanges} onSave={onSave} />
+      <dialog ref={dialog} className="tracking-dialog profile-confirm-dialog" aria-labelledby="profile-confirm-title"
+        onClose={() => setPending(null)} onCancel={event => { if (saving) event.preventDefault() }}>
+        <h2 id="profile-confirm-title" className="section-title">Save these changes?</h2>
+        <dl className="mt-3 grid gap-3">
+          {review.map(({ label, previous, next }) => (
+            <div key={label} className="border-b border-border pb-2 break-words">
+              <dt className="font-semibold">{label}</dt>
+              <dd className="text-sm text-muted"><span className="font-medium mr-2">Current</span>{previous || "Not set"}</dd>
+              <dd className="text-sm"><span className="font-medium mr-2">New</span>{next || "Not set"}</dd>
+            </div>
+          ))}
+        </dl>
+        {saveError && <div className="mt-3"><Alert kind="error">{saveError}</Alert></div>}
+        <div className="mt-4 flex flex-wrap justify-end gap-2">
+          <Button ref={cancel} variant="secondary" disabled={saving} onClick={() => dialog.current?.close()}>Cancel</Button>
+          <Button disabled={saving} onClick={() => void confirmChanges()}>{saving ? "Saving…" : "Confirm changes"}</Button>
+        </div>
+      </dialog>
     </div>
   )
 }

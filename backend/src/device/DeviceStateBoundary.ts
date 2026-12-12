@@ -16,9 +16,18 @@ export function classifyDeviceFreshness(
   processStartedAt: Date,
   maxAgeMs: number,
 ): DeviceStateFreshness {
+  if (snapshot.parcelPresent === null) return "UNKNOWN";
+  return classifyDoorLockFreshness(snapshot, now, processStartedAt, maxAgeMs);
+}
+
+function classifyDoorLockFreshness(
+  snapshot: DeviceSnapshot,
+  now: Date,
+  processStartedAt: Date,
+  maxAgeMs: number,
+): DeviceStateFreshness {
   if (
     snapshot.connectionStatus !== "CONNECTED" ||
-    snapshot.parcelPresent === null ||
     snapshot.doorState === "UNKNOWN" ||
     snapshot.lockState === "UNKNOWN" ||
     snapshot.observedAt === null
@@ -76,7 +85,8 @@ export class DeviceStateBoundary implements DeviceAdapter {
     }
 
     const currentTime = this.now();
-    let freshness = classifyDeviceFreshness(snapshot, currentTime, this.processStartedAt, this.maxAgeMs);
+    const doorLockFreshness = classifyDoorLockFreshness(snapshot, currentTime, this.processStartedAt, this.maxAgeMs);
+    let freshness = snapshot.parcelPresent === null ? "UNKNOWN" : doorLockFreshness;
     const receivedAtMs = snapshot.receivedAt?.getTime();
     const observedAtMs = snapshot.observedAt?.getTime();
     const currentTimeMs = currentTime.getTime();
@@ -91,6 +101,7 @@ export class DeviceStateBoundary implements DeviceAdapter {
     const report = {
       ...snapshot,
       freshness,
+      doorLockCurrent: doorLockFreshness === "CURRENT" && freshness !== "STALE",
       errorCode: snapshot.errorCode ?? (
         snapshot.source === "NOT_CONFIGURED" ? "NOT_CONFIGURED" :
           snapshot.connectionStatus === "DISCONNECTED" ? "DISCONNECTED" : null

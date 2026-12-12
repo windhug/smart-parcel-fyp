@@ -1,6 +1,10 @@
 import { Router } from "express";
-import type { PrismaClient } from "../generated/prisma/client.js";
+import type { Prisma, PrismaClient } from "../generated/prisma/client.js";
 import { sendApiError } from "../http/errors.js";
+
+const visibleWebsiteNotification = {
+  channel: "WEBSITE", OR: [{ parcelId: null }, { parcel: { archivedAt: null } }],
+} satisfies Prisma.NotificationWhereInput;
 
 export function createNotificationRouter(database: PrismaClient, now: () => Date): Router {
   const router = Router();
@@ -8,7 +12,7 @@ export function createNotificationRouter(database: PrismaClient, now: () => Date
   router.get("/", async (_request, response) => {
     const residentId = response.locals.residentId as string;
     const notifications = await database.notification.findMany({
-      where: { residentId, channel: "WEBSITE" },
+      where: { residentId, ...visibleWebsiteNotification },
       orderBy: { createdAt: "desc" },
       select: {
         id: true,
@@ -39,7 +43,7 @@ export function createNotificationRouter(database: PrismaClient, now: () => Date
       where: {
         id: request.params.notificationId,
         residentId,
-        channel: "WEBSITE",
+        ...visibleWebsiteNotification,
       },
       data: { readAt },
     });
@@ -54,7 +58,7 @@ export function createNotificationRouter(database: PrismaClient, now: () => Date
     const residentId = response.locals.residentId as string;
     const readAt = now();
     const result = await database.notification.updateMany({
-      where: { residentId, channel: "WEBSITE", readAt: null },
+      where: { residentId, ...visibleWebsiteNotification, readAt: null },
       data: { readAt },
     });
     response.status(200).json({ updatedCount: result.count });

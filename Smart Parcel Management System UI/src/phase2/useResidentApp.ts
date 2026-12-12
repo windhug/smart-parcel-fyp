@@ -3,6 +3,7 @@ import {
   api,
   type BoxAvailability,
   type DeviceState,
+  type ObservedOpeningTime,
   type Parcel,
   type ParcelDetail,
   type ParcelStatus,
@@ -11,22 +12,23 @@ import {
 } from "./api"
 import { ApiError } from "./apiRequest"
 
-export type Page = "dashboard" | "parcels" | "register" | "detail" | "notifications" | "profile"
+export type Page = "dashboard" | "parcels" | "register" | "detail" | "notifications" | "profile" | "box-management"
 export type AuthMode = "login" | "register"
 export type AuthValues = {
   fullName?: string
   email: string
   password: string
+  rememberMe?: boolean
 }
 export type ParcelInput = Parameters<typeof api.createParcel>[0]
 export type CollectionEvent = "DOOR_OPEN" | "PARCEL_REMOVED" | "DOOR_CLOSED"
 
 /** Frontend state and existing API calls; workflow authority stays on the server. */
-export default function useResidentApp() {
+export default function useResidentApp(expired = false) {
   const [resident, setResident] = useState<Resident | null>(null)
   const residentId = useRef<string | null>(null)
   residentId.current = resident?.id ?? null
-  const [checkingSession, setCheckingSession] = useState(true)
+  const [checkingSession, setCheckingSession] = useState(!expired)
   const [authBusy, setAuthBusy] = useState(false)
   const [accessBusy, setAccessBusy] = useState(false)
   const [page, setPage] = useState<Page>("dashboard")
@@ -44,19 +46,32 @@ export default function useResidentApp() {
   const [selectedParcel, setSelectedParcel] = useState<ParcelDetail | null>(
     null,
   )
+  const [collectionOpening, setCollectionOpening] = useState<(ObservedOpeningTime & { sessionId: string }) | null>(null)
   const visibleParcelId = page === "detail" ? selectedParcel?.id ?? null : null
-  const liveCollection = !mockControlsEnabled && selectedParcel?.collectionSession?.status === "ACTIVE"
+  const liveCollection = !mockControlsEnabled && Boolean(visibleParcelId &&
+    selectedParcel?.status === "READY_FOR_COLLECTION")
+  const liveTracking = deviceState?.source === "DEVICE" &&
+    (page === "dashboard" || page === "detail" || page === "parcels" || page === "notifications")
   const visibleParcelIdRef = useRef(visibleParcelId)
   visibleParcelIdRef.current = visibleParcelId
   const parcelReadVersion = useRef(0)
+  const parcelRemovalVersion = useRef(0)
   const [loadingData, setLoadingData] = useState(false)
-  const [error, setError] = useState("")
+  const [navigationActivity, setNavigationActivity] = useState("")
+  const navigationVersion = useRef(0)
+  const [error, setError] = useState(expired ? "Your sign-in expired. Sign in again to continue." : "")
+  const [refreshError, setRefreshError] = useState("")
+  const refreshVersion = useRef(0)
+  const pickupInFlight = useRef(false)
   const [success, setSuccess] = useState("")
+  const uncertainPickup = useRef<{ id: string; message: string } | null>(null)
 
   const refreshData = useCallback(
     async (quiet = false) => {
       if (!resident) return
+      const version = ++refreshVersion.current
       if (!quiet) setLoadingData(true)
+      const removalVersion = parcelRemovalVersion.current
       const detailVersion = visibleParcelId ? ++parcelReadVersion.current : null
       const [parcelResult, notificationResult, deviceResult, detailResult] =
         await Promise.allSettled([
@@ -65,23 +80,17 @@ export default function useResidentApp() {
           api.deviceState(),
           visibleParcelId ? api.parcel(visibleParcelId) : Promise.resolve(null),
         ])
-      if (residentId.current !== resident.id) return
-      if (parcelResult.status === "fulfilled")
-        setParcels(parcelResult.value.parcels)
-      else
-        setError(
-          parcelResult.reason instanceof Error
-            ? parcelResult.reason.message
-            : "Could not load parcels.",
-        )
-      if (notificationResult.status === "fulfilled")
-        setNotifications(notificationResult.value.notifications)
-      else
-        setError(
-          notificationResult.reason instanceof Error
-            ? notificationResult.reason.message
-            : "Could not load notifications.",
-        )
+      if (residentId.current !== resident.id || version !== refreshVersion.current) return
+      setLoadingData(false)
+      const failed = [parcelResult, notificationResult, deviceResult, detailResult]
+        .some(result => result.status === "rejected")
+      setRefreshError(failed
+        ? "Some information may be out of date. Check your connection and tap Refresh."
+        : "")
+      if (removalVersion === parcelRemovalVersion.current) {
+        if (parcelResult.status === "fulfilled") setParcels(parcelResult.value.parcels)
+        if (notificationResult.status === "fulfilled") setNotifications(notificationResult.value.notifications)
+      }
       if (deviceResult.status === "fulfilled") {
         setDeviceState(deviceResult.value.deviceState)
         setLastKnownDeviceState(deviceResult.value.lastKnownDeviceState)
@@ -100,19 +109,31 @@ export default function useResidentApp() {
         visibleParcelIdRef.current === visibleParcelId &&
         detailVersion === parcelReadVersion.current
       ) {
-        if (detailResult.status === "fulfilled" && detailResult.value)
-          setSelectedParcel(detailResult.value.parcel)
-        else if (detailResult.status === "rejected")
-          setError(detailResult.reason instanceof Error
-            ? `Parcel details could not be refreshed. ${detailResult.reason.message}`
-            : "Parcel details could not be refreshed. Displayed details may be out of date. Use Refresh to try again.")
+        if (detailResult.status === "fulfilled" && detailResult.value) {
+          const detail = detailResult.value.parcel
+          setSelectedParcel(detail)
+          const pending = uncertainPickup.current
+          if (pending && pending.id === detail.id && detail.status === "COLLECTED") {
+            uncertainPickup.current = null
+            setError(previous => previous === pending.message ? "" : previous)
+            setSuccess("Pickup confirmed. The parcel is marked as collected.")
+          }
+        } else if (detailResult.status === "rejected") {
+          // Never offer a pickup action based on stale session details.
+          setDeviceUnavailable(true)
+          if (detailResult.reason instanceof ApiError && detailResult.reason.code === "PARCEL_NOT_FOUND") {
+            setSelectedParcel(null)
+            setPage("parcels")
+            setError(detailResult.reason.message)
+          }
+        }
       }
-      if (!quiet) setLoadingData(false)
     },
     [resident?.id, visibleParcelId],
   )
 
   useEffect(() => {
+    if (expired) return
     let active = true
     api
       .session()
@@ -135,7 +156,7 @@ export default function useResidentApp() {
     return () => {
       active = false
     }
-  }, [])
+  }, [expired])
 
   useEffect(() => {
     if (resident) void refreshData()
@@ -144,16 +165,21 @@ export default function useResidentApp() {
   useEffect(() => {
     if (!resident) return
     // Keep cross-tab parcel updates and server-reported freshness visible.
+    let polling = false
     const refresh = () => {
-      void refreshData(true)
+      if (polling || document.hidden) return
+      polling = true
+      void refreshData(true).finally(() => { polling = false })
     }
-    const interval = window.setInterval(refresh, liveCollection ? 1_500 : 15_000)
+    const interval = window.setInterval(refresh, liveCollection ? 1_000 : liveTracking ? 3_000 : 15_000)
     window.addEventListener("focus", refresh)
+    document.addEventListener("visibilitychange", refresh)
     return () => {
       window.clearInterval(interval)
       window.removeEventListener("focus", refresh)
+      document.removeEventListener("visibilitychange", refresh)
     }
-  }, [resident?.id, refreshData, liveCollection])
+  }, [resident?.id, refreshData, liveCollection, liveTracking])
 
   const unreadCount = useMemo(
     () => notifications.filter((item) => !item.readAt).length,
@@ -161,10 +187,13 @@ export default function useResidentApp() {
   )
 
   function clearMessages() {
+    uncertainPickup.current = null
     setError("")
     setSuccess("")
   }
   function navigate(next: Page) {
+    ++navigationVersion.current
+    setNavigationActivity("")
     clearMessages()
     setPage(next)
   }
@@ -183,10 +212,12 @@ export default function useResidentApp() {
               email: values.email,
               password: values.password,
             })
-          : await api.login({ email: values.email, password: values.password })
+          : await api.login({ email: values.email, password: values.password, rememberMe: values.rememberMe })
       setResident(result.resident)
       setPage("dashboard")
     } catch (requestError) {
+      if (requestError instanceof ApiError && requestError.code === "LOCAL_OWNER_ONLY")
+        return requestError
       if (
         mode === "register" &&
         requestError instanceof ApiError &&
@@ -217,25 +248,50 @@ export default function useResidentApp() {
   }
 
   async function openParcel(parcel: Parcel) {
+    const request = ++navigationVersion.current
+    setNavigationActivity("Opening parcel details…")
     clearMessages()
     try {
       const result = await api.parcel(parcel.id)
+      if (request !== navigationVersion.current) return
       setSelectedParcel(result.parcel)
       setPage("detail")
-      await refreshData(true)
+      void refreshData(true)
     } catch (requestError) {
+      if (request !== navigationVersion.current) return
       setError(
         requestError instanceof Error
           ? requestError.message
           : "Could not open parcel details.",
       )
+    } finally { if (request === navigationVersion.current) setNavigationActivity("") }
+  }
+
+  async function deleteParcel(parcelId: string) {
+    const owner = residentId.current
+    await api.deleteParcel(parcelId)
+    if (!owner || owner !== residentId.current) return
+
+    ++parcelRemovalVersion.current
+    setParcels(current => current.filter(parcel => parcel.id !== parcelId))
+    setNotifications(current => current.filter(item => item.parcelId !== parcelId))
+    if (visibleParcelIdRef.current === parcelId) {
+      ++parcelReadVersion.current
+      visibleParcelIdRef.current = null
+      setSelectedParcel(null)
+      navigate("parcels")
     }
+    setSuccess("Parcel record deleted.")
   }
 
   async function handleLogout() {
+    ++navigationVersion.current
+    setNavigationActivity("Signing out…")
     clearMessages()
     try {
       await api.logout()
+      ++refreshVersion.current
+      setRefreshError("")
       setResident(null)
       setParcels([])
       setParcelSearch("")
@@ -254,7 +310,7 @@ export default function useResidentApp() {
           ? requestError.message
           : "Could not sign out.",
       )
-    }
+    } finally { setNavigationActivity("") }
   }
 
   async function createParcel(input: ParcelInput) {
@@ -351,22 +407,28 @@ export default function useResidentApp() {
   }
 
   async function startCollection(parcelId: string) {
-    if (accessBusy) return
+    if (accessBusy || pickupInFlight.current) return
+    pickupInFlight.current = true
     setAccessBusy(true)
     clearMessages()
+    const started = performance.now()
     try {
-      await api.startCollection(parcelId)
-      setSuccess(mockControlsEnabled ? "Collection access granted." : "Open the door now. The lock pulse lasts 5 seconds.")
-      await reloadParcel(parcelId)
-      await refreshData(true)
-
+      const result = await api.startCollection(parcelId)
+      if (residentId.current !== resident?.id) return
+      ++parcelReadVersion.current
+      // Render the acknowledged opening immediately, even on a slow detail refresh.
+      setCollectionOpening(result.openingTime
+        ? { ...result.openingTime, sessionId: result.session.id, localStartedAt: started } : null)
+      setSelectedParcel(value => value?.id === parcelId ? {
+        ...value, collectionSession: { ...result.session, doorOpenedAt: null, doorClosedAt: null,
+          parcelRemovedAt: null, lockSucceededAt: null },
+      } : value)
+      if (mockControlsEnabled) setSuccess("Practice pickup is ready.")
     } catch (requestError) {
-      setError(
-        requestError instanceof Error
-          ? requestError.message
-          : "Could not start collection.",
-      )
+      setError(requestError instanceof Error ? requestError.message : "Could not start collection.")
     } finally {
+      await refreshData(true)
+      pickupInFlight.current = false
       setAccessBusy(false)
     }
   }
@@ -393,22 +455,35 @@ export default function useResidentApp() {
     }
   }
 
-  async function confirmCollection(parcelId: string, sessionId: string) {
-    if (accessBusy) return
+  async function confirmCollection(parcelId: string, sessionId: string, confirmRemoved = false) {
+    if (accessBusy || pickupInFlight.current) return
+    pickupInFlight.current = true
     setAccessBusy(true)
     clearMessages()
     try {
-      await api.confirmCollection(parcelId, sessionId)
-      await reloadParcel(parcelId)
-      await refreshData(true)
-      setSuccess("Collection confirmed.")
+      const receipt = await api.confirmCollection(parcelId, sessionId, confirmRemoved)
+      if (residentId.current !== resident?.id) return
+      if (receipt.parcelStatus !== "COLLECTED") throw new Error("Check the parcel status before trying again.")
+      ++parcelReadVersion.current
+      ++parcelRemovalVersion.current
+      setSelectedParcel(value => value?.id === parcelId
+        ? { ...value, status: "COLLECTED", updatedAt: receipt.completedAt, collectionSession: null } : value)
+      setParcels(current => current.map(item => item.id === parcelId
+        ? { ...item, status: "COLLECTED", updatedAt: receipt.completedAt } : item))
+      setSuccess("Parcel marked as picked up.")
     } catch (requestError) {
-      setError(
-        requestError instanceof Error
-          ? requestError.message
-          : "Could not confirm collection.",
-      )
+      if (residentId.current !== resident?.id || visibleParcelIdRef.current !== parcelId) return
+      const message = requestError instanceof Error ? requestError.message : "Could not confirm collection."
+      if (requestError instanceof ApiError && (requestError.status === 0 ||
+        requestError.status >= 500 || requestError.code === "INVALID_RESPONSE" ||
+        requestError.code === "COLLECTION_ALREADY_CONFIRMED")) {
+        uncertainPickup.current = { id: parcelId, message }
+      }
+      setError(message)
     } finally {
+      // Reconcile a lost response with a read. Never repeat a confirmation.
+      await refreshData(true)
+      pickupInFlight.current = false
       setAccessBusy(false)
     }
   }
@@ -463,7 +538,8 @@ export default function useResidentApp() {
 
   async function updateProfile(input: Parameters<typeof api.updateProfile>[0]) {
     const result = await api.updateProfile(input)
-    setResident(result.resident)
+    if (residentId.current === result.resident.id) setResident(result.resident)
+    return result.testAccepted
   }
 
   return {
@@ -485,13 +561,16 @@ export default function useResidentApp() {
     deviceUnavailable,
     selectedParcel,
     loadingData,
+    navigationActivity,
     error,
+    refreshError,
     success,
     unreadCount,
     clearMessages,
     navigate,
     handleAuth,
     openParcel,
+    deleteParcel,
     handleLogout,
     createParcel,
     markNotification,
@@ -499,6 +578,7 @@ export default function useResidentApp() {
     refreshVisible,
     startCollection,
     collectionEvent,
+    collectionOpening: collectionOpening?.sessionId === selectedParcel?.collectionSession?.id ? collectionOpening : null,
     confirmCollection,
     initializeMockBox,
     restoreOccupiedMockScenario,

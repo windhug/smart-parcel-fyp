@@ -67,7 +67,7 @@ export function createMockDeviceRouter(
     if (await rejectIfSessionActive(response)) return;
     if (await rejectIfInterruptedDoorOpen(response)) return;
     const waitingParcels = await database.parcel.findMany({
-      where: { status: ParcelStatus.READY_FOR_COLLECTION },
+      where: { status: ParcelStatus.READY_FOR_COLLECTION, archivedAt: null },
       select: { id: true },
     });
     if (waitingParcels.length > 0) {
@@ -124,7 +124,7 @@ export function createMockDeviceRouter(
     const residentId = response.locals.residentId as string;
     const parcelId = request.body.parcelId.trim();
     const parcel = await database.parcel.findFirst({
-      where: { id: parcelId, residentId, status: ParcelStatus.READY_FOR_COLLECTION },
+      where: { id: parcelId, residentId, status: ParcelStatus.READY_FOR_COLLECTION, archivedAt: null },
       select: { id: true, trackingNumber: true, status: true },
     });
     if (!parcel) {
@@ -133,7 +133,7 @@ export function createMockDeviceRouter(
     }
 
     const waitingParcels = await database.parcel.findMany({
-      where: { status: ParcelStatus.READY_FOR_COLLECTION },
+      where: { status: ParcelStatus.READY_FOR_COLLECTION, archivedAt: null },
       select: { id: true },
     });
     if (waitingParcels.length !== 1 || waitingParcels[0]?.id !== parcel.id) {

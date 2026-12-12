@@ -1,4 +1,4 @@
-param([ValidateRange(0,120)][int]$WaitSeconds = 0, [switch]$ListOnly)
+param([ValidateRange(0,120)][int]$WaitSeconds = 0, [switch]$ListOnly, [switch]$ConnectionOnly)
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot '..\..\hardware\ESP32_CAM_Camera_Test_Draft\CameraQrSerial.ps1')
 
@@ -43,12 +43,14 @@ function Read-DevKitPassive([string]$Port) {
                 if ($seq -ne $priorSeq+1 -or $openings -ne $priorOpenings) { $samples.Clear() }
                 $priorSeq = $seq
                 $priorOpenings = $openings
+                if ($ConnectionOnly) { return @{ port=$Port; protocol=$currentProtocol; door=$door } }
                 if ($door -eq 'CLOSED' -and $Matches[4] -ne 'PULSE') {
                     $distance = ([double]$Matches[6])*0.0343/2
                 }
             } elseif ($line -cmatch '^Door: (CLOSED|OPEN) \| Distance: ([0-9]+(?:\.[0-9]+)? cm|No echo)\s*$') {
                 $currentProtocol = 'LEGACY'
                 $door = $Matches[1]
+                if ($ConnectionOnly) { return @{ port=$Port; protocol=$currentProtocol; door=$door } }
                 if ($door -eq 'CLOSED' -and $Matches[2] -ne 'No echo') {
                     $distance = [double]::Parse($Matches[2].Split(' ')[0],[Globalization.CultureInfo]::InvariantCulture)
                 }
@@ -83,6 +85,14 @@ function Test-CameraHandshake([string]$Port) {
     } finally { $camera.Dispose() }
 }
 
+function Describe-PortFailure([string]$Port,[Exception]$Failure) {
+    $cause = $Failure.GetBaseException()
+    $status = if ($cause.Message -like 'CAMERA_INIT_FAILED:*') { 'CAMERA_INIT_FAILED' }
+        elseif ($cause -is [UnauthorizedAccessException]) { 'PORT_ACCESS_DENIED' }
+        else { 'NO_RESPONSE' }
+    return @{ port=$Port; status=$status; error=$cause.Message }
+}
+
 $clock = [Diagnostics.Stopwatch]::StartNew()
 do {
     $detected = Find-GuardianPorts
@@ -99,13 +109,13 @@ if ($ListOnly) {
 $result = [ordered]@{}
 if ($detected.DevKit.Count -eq 1) {
     try { $result['devKit'] = Read-DevKitPassive $detected.DevKit[0].Port }
-    catch { $result['devKit'] = @{ port=$detected.DevKit[0].Port; error=$_.Exception.GetBaseException().Message } }
+    catch { $result['devKit'] = Describe-PortFailure $detected.DevKit[0].Port $_.Exception }
 } else {
     $result['devKit'] = @{ status='NOT_UNIQUELY_IDENTIFIED'; count=$detected.DevKit.Count }
 }
 if ($detected.Camera.Count -eq 1) {
     try { $result['camera'] = Test-CameraHandshake $detected.Camera[0].Port }
-    catch { $result['camera'] = @{ port=$detected.Camera[0].Port; error=$_.Exception.GetBaseException().Message } }
+    catch { $result['camera'] = Describe-PortFailure $detected.Camera[0].Port $_.Exception }
 } else {
     $result['camera'] = @{ status='NOT_UNIQUELY_IDENTIFIED'; count=$detected.Camera.Count }
 }

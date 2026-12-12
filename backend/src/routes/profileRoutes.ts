@@ -1,3 +1,5 @@
+import type { TelegramLinks } from "../notifications/telegramLinks.js";
+import { privateTelegramId, type TelegramSender } from "../notifications/telegram.js";
 import { Router } from "express";
 import type { PrismaClient } from "../generated/prisma/client.js";
 import { isUniqueConstraintError, sendApiError } from "../http/errors.js";
@@ -12,8 +14,36 @@ function normalizeEmail(value: unknown): string | null {
   return email.length <= 254 && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) ? email : null;
 }
 
-export function createProfileRouter(database: PrismaClient): Router {
+export function createProfileRouter(database: PrismaClient, sender: TelegramSender, links?: TelegramLinks): Router {
   const router = Router();
+
+  router.post("/telegram", async (request, response) => {
+    response.set("Cache-Control", "no-store");
+    const { residentId, residentSessionId } = response.locals;
+    if (!links) {
+      sendApiError(response, 503, "TELEGRAM_OFF", "Telegram alerts are not set up yet. Ask the box owner to turn them on.");
+      return;
+    }
+    try {
+      const body = request.body;
+      if (body?.action === "start") {
+        response.json(await links.start(residentId, residentSessionId));
+        return;
+      }
+      if (body?.action === "check" && typeof body.key === "string") {
+        const result = await links.check(residentId, residentSessionId, body.key);
+        if (!result) {
+          sendApiError(response, 409, "LINK_ENDED", "This link is no longer available. Connect Telegram again.");
+          return;
+        }
+        response.json(result);
+        return;
+      }
+      sendApiError(response, 400, "INVALID_REQUEST", "Choose Connect Telegram to start again.");
+    } catch {
+      sendApiError(response, 503, "TELEGRAM_UNAVAILABLE", "Could not reach Telegram. Wait a moment and try again.");
+    }
+  });
 
   router.get("/", async (_request, response) => {
     const resident = response.locals.resident as {
@@ -32,7 +62,7 @@ export function createProfileRouter(database: PrismaClient): Router {
       return;
     }
 
-    const allowedKeys = new Set(["fullName", "email", "telegramChatId"]);
+    const allowedKeys = new Set(["fullName", "email", "telegramChatId", "telegramLink"]);
     if (Object.keys(body).some((key) => !allowedKeys.has(key))) {
       sendApiError(response, 400, "UNSUPPORTED_PROFILE_FIELD", "Only name, email, and Telegram destination can be updated here.");
       return;
@@ -55,27 +85,29 @@ export function createProfileRouter(database: PrismaClient): Router {
       }
       data.email = email;
     }
+    const residentId = response.locals.residentId as string;
     if (Object.hasOwn(body, "telegramChatId")) {
-      const destination = body.telegramChatId;
-      if (destination === null || destination === "") {
-        data.telegramChatId = null;
-      } else if (
-        typeof destination !== "string" ||
-        destination.trim().length > 128 ||
-        /[\u0000-\u001f\u007f]/.test(destination)
-      ) {
-        sendApiError(response, 400, "INVALID_TELEGRAM_DESTINATION", "Enter a Telegram chat destination with up to 128 characters.");
+      if (body.telegramChatId !== null || Object.hasOwn(body, "telegramLink")) {
+        sendApiError(response, 400, "INVALID_TELEGRAM_DESTINATION", "Use Connect Telegram in Profile. Never enter a bot token here.");
         return;
-      } else {
-        data.telegramChatId = destination.trim();
       }
+      data.telegramChatId = null;
+      links?.clear(residentId);
+    }
+    if (Object.hasOwn(body, "telegramLink")) {
+      const chat = typeof body.telegramLink === "string"
+        ? links?.take(residentId, response.locals.residentSessionId, body.telegramLink) : null;
+      if (!chat) {
+        sendApiError(response, 409, "LINK_ENDED", "This link is no longer available. Connect Telegram again.");
+        return;
+      }
+      data.telegramChatId = chat;
     }
     if (Object.keys(data).length === 0) {
         sendApiError(response, 400, "NO_PROFILE_FIELDS", "Provide a name, email address, or Telegram destination to update.");
       return;
     }
 
-    const residentId = response.locals.residentId as string;
     try {
       const resident = await database.$transaction(async (transaction) => {
         const updatedResident = await transaction.resident.update({
@@ -91,9 +123,16 @@ export function createProfileRouter(database: PrismaClient): Router {
             details: JSON.stringify({ updatedFields: Object.keys(data) }),
           },
         });
-        return updatedResident;
+        return { ...updatedResident, telegramChatId: privateTelegramId(updatedResident.telegramChatId) };
       });
-      response.status(200).json({ resident });
+      let testAccepted: boolean | undefined;
+      if (data.telegramChatId) {
+        try {
+          await sender.sendMessage(data.telegramChatId, "Parcel Guardian is connected. This is a test message. No parcel or door status changed.");
+          testAccepted = true;
+        } catch { testAccepted = false; }
+      }
+      response.status(200).json({ resident, testAccepted });
     } catch (error) {
       if (isUniqueConstraintError(error)) {
         sendApiError(response, 409, "EMAIL_ALREADY_REGISTERED", "An account with this email already exists.");

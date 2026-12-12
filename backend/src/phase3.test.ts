@@ -5,6 +5,7 @@ import { once } from "node:events";
 import test from "node:test";
 import type { DeviceCommand, DeviceCommandResult } from "./device/DeviceAdapter.js";
 import { MockDeviceAdapter } from "./device/MockDeviceAdapter.js";
+import { TelegramLinks } from "./notifications/telegramLinks.js";
 import { createApp } from "./app.js";
 import { prisma } from "./lib/prisma.js";
 
@@ -448,6 +449,78 @@ test("confirmed physical occupancy blocks delivery even after a parcel is COLLEC
   assert.equal(body.error.code, "BOX_OCCUPIED");
 });
 
+test("Telegram pairing requires the signed-in Resident, a matching private start and one confirmation", async context => {
+  let time = Date.now();
+  const now = () => new Date(time);
+  const updates: unknown[] = [];
+  const sent: string[] = [];
+  const links = new TelegramLinks("test", now, async url => {
+    if (String(url).endsWith("/getMe")) return Response.json({ ok: true, result: { is_bot: true, username: "ExampleBot" } });
+    assert.ok(String(url).endsWith("/getUpdates"));
+    return Response.json({ ok: true, result: updates.splice(0) });
+  });
+  const app = createTestAppWithMockEvents({ now, telegramLinks: links, telegramSender: {
+    async sendMessage(chat) { sent.push(chat); }
+  } });
+  const { server, baseUrl } = await startTestServer(app);
+  const a = await registerResident(baseUrl), b = await registerResident(baseUrl);
+  context.after(async () => { await closeTestServer(server); await cleanResidents([a.id, b.id]); });
+  const call = (cookie: string, data: object, saving = false) =>
+    fetch(baseUrl + "/api/profile" + (saving ? "" : "/telegram"), { method: saving ? "PATCH" : "POST",
+      headers: { cookie, "Content-Type": "application/json" }, body: JSON.stringify(data) });
+  assert.equal((await call("", { action: "start" })).status, 401);
+  const { key, bot } = await (await call(a.cookie, { action: "start" })).json();
+  assert.equal(bot, "ExampleBot");
+  assert.match(key, /^[a-zA-Z0-9_-]{32}$/);
+  const check = { action: "check", key };
+  const save = { telegramLink: key };
+  assert.equal((await call(b.cookie, check)).status, 409);
+  const message = { text: "/start " + key, from: { id: 123456, is_bot: false, first_name: "Example" },
+    chat: { type: "private", id: 123456 } };
+  updates.push({ update_id: 1, message: { ...message, chat: { type: "group", id: 123456 } } },
+    { update_id: 2, message: { ...message, text: "/start somethingelse" } });
+  assert.deepEqual(await (await call(a.cookie, check)).json(), { label: null });
+  assert.equal((await call(a.cookie, save, true)).status, 409);
+  updates.push({ update_id: 3, message });
+  time += 2000;
+  assert.deepEqual(await (await call(a.cookie, check)).json(), { label: "Example" });
+  assert.equal((await call(b.cookie, save, true)).status, 409);
+  assert.deepEqual(sent, []);
+  const saved = await (await call(a.cookie, save, true)).json();
+  assert.equal(saved.resident.telegramChatId, "123456");
+  assert.equal(saved.testAccepted, true);
+  assert.equal((await call(a.cookie, save, true)).status, 409);
+  assert.deepEqual(sent, ["123456"]);
+  assert.equal((await call(a.cookie, { telegramChatId: null }, true)).status, 200);
+  assert.equal((await prisma.resident.findUniqueOrThrow({ where: { id: a.id } })).telegramChatId, null);
+  const expired = await (await call(a.cookie, { action: "start" })).json();
+  time += 300001;
+  assert.equal((await call(a.cookie, { action: "check", key: expired.key })).status, 409);
+});
+
+test("Telegram profile rejects bot tokens, usernames and groups and hides invalid historical values", async context => {
+  const app = harness();
+  const { server, baseUrl } = await app.start();
+  const resident = await registerResident(baseUrl);
+  context.after(async () => { await closeTestServer(server); await cleanResidents([resident.id]); });
+  const headers = { Cookie: resident.cookie, "Content-Type": "application/json" };
+  const patch = (data: object) => fetch(baseUrl + "/api/profile", { method: "PATCH", headers, body: JSON.stringify(data) });
+  const invalid = "123456:fixture-test-only";
+  for (const telegramChatId of [invalid, "123456", "@example", "-100123", "012345", "1e6", "12345-6789", "9999999999999999"]) {
+    const result = await patch({ telegramChatId });
+    assert.equal(result.status, 400);
+    assert.equal((await result.json()).error.code, "INVALID_TELEGRAM_DESTINATION");
+  }
+  await prisma.resident.update({ where: { id: resident.id }, data: { telegramChatId: invalid } });
+  for (const path of ["/api/auth/session", "/api/profile"]) {
+    const result = await fetch(baseUrl + path, { headers });
+    assert.equal((await result.json()).resident.telegramChatId, null);
+  }
+  assert.equal((await (await patch({ fullName: "Example Resident" })).json()).resident.telegramChatId, null);
+  assert.equal((await patch({ telegramChatId: null })).status, 200);
+  assert.equal((await prisma.resident.findUniqueOrThrow({ where: { id: resident.id } })).telegramChatId, null);
+});
+
 test("door-open timeout activates the mock buzzer and records independent Resident/Telegram alerts", async (context) => {
   const testApp = harness({ doorTimeoutMs: 1_000 });
   const { server, baseUrl } = await testApp.start();
@@ -455,11 +528,7 @@ test("door-open timeout activates the mock buzzer and records independent Reside
   context.after(async () => { await closeTestServer(server); await cleanResidents(residentIds); });
   const resident = await registerResident(baseUrl);
   residentIds.push(resident.id);
-  const profileResponse = await fetch(`${baseUrl}/api/profile`, {
-    method: "PATCH", headers: { Cookie: resident.cookie, "Content-Type": "application/json" }, body: JSON.stringify({ telegramChatId: "123456" }),
-  });
-  assert.equal(profileResponse.status, 200, "Resident can save an optional Telegram destination");
-  assert.equal((await profileResponse.json() as { resident: { telegramChatId: string } }).resident.telegramChatId, "123456");
+  await prisma.resident.update({ where: { id: resident.id }, data: { telegramChatId: "123456" } });
   const parcel = await createParcel(baseUrl, resident);
   await establishEmpty(testApp.device, testApp.now());
   const session = (await (await verify(baseUrl, parcel.trackingNumber)).json() as { session: { accessToken: string } }).session;

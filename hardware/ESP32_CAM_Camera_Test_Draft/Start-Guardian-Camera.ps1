@@ -1,4 +1,4 @@
-param([string]$CameraPort, [string]$FramePath)
+param([string]$CameraPort, [string]$FramePath, [string]$TicketId)
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'CameraPort.ps1')
 . (Join-Path $PSScriptRoot 'CameraQrSerial.ps1')
@@ -20,6 +20,10 @@ try {
     Open-CameraSerialPort $camera
     $camera.DiscardInBuffer()
     Wait-CameraReady $camera
+    if ($TicketId) {
+        $null = Invoke-WebRequest -UseBasicParsing -Method Post -ContentType 'application/json' -TimeoutSec 3 `
+            -Uri 'http://127.0.0.1:3000/api/courier/camera-ready' -Body (@{id=$TicketId} | ConvertTo-Json -Compress)
+    }
     $lastKey = ''
     $token = ''
     $lastProgress = ''

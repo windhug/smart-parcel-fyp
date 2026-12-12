@@ -1,6 +1,7 @@
 import type { PrismaClient } from "../generated/prisma/client.js";
 import type { SerialGuardianAdapter } from "../device/SerialGuardianAdapter.js";
 import { dispatchTelegramAlert, type TelegramSender } from "../notifications/telegram.js";
+import { boxUnlockMs } from "./doorGuidance.js";
 
 // The hardware adapter supplies only session-bound, ordered sensor evidence.
 // The same database and transition rules used by the web flow own business state.
@@ -33,6 +34,33 @@ export class GuardianWorkflowMonitor {
     }
     if (session.status !== "ACTIVE") {
       if (this.hardware.isClosedAndIdle() && (!evidence.openedAt || evidence.closedAt)) this.hardware.release(id);
+      return;
+    }
+
+    // A missed five-second opening must also release a pickup. Never infer a
+    // missed opening from elapsed time alone (including a lost serial link).
+    if (!session.doorOpenedAt && !evidence.openedAt && evidence.acknowledgedAt &&
+      this.now().getTime() - evidence.acknowledgedAt.getTime() >= boxUnlockMs) {
+      const deadline = evidence.acknowledgedAt.getTime() + boxUnlockMs;
+      const relockedAt = this.hardware.unopenedRelockAt(id);
+      if (!relockedAt || relockedAt.getTime() < deadline) return;
+      const expired = await this.db.$transaction(async tx => {
+        const proof = this.hardware.unopenedRelockAt(id);
+        if (!proof || proof.getTime() < deadline) return false;
+        const changed = await tx.accessSession.updateMany({
+          where: { id, status: "ACTIVE", doorOpenedAt: null, doorClosedAt: null },
+          data: { status: "EXPIRED", expiresAt: proof, failureReason: "OPEN_WINDOW_EXPIRED" },
+        });
+        if (!changed.count) return false;
+        await tx.auditLog.create({ data: {
+          eventType: "ACCESS_SESSION_EXPIRED", actorType: "DEVICE", actorResidentId: residentId,
+          parcelId, accessSessionId: id, details: JSON.stringify({
+            reason: "OPEN_WINDOW_EXPIRED", proof: "CLOSED_CONTACT_RELAY_OFF_UNCHANGED_OPEN_COUNT",
+          }),
+        } });
+        return true;
+      });
+      if (expired && this.hardware.isClosedAndIdle()) this.hardware.release(id);
       return;
     }
 

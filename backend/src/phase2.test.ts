@@ -5,7 +5,7 @@ import { EventEmitter, once } from "node:events";
 import test from "node:test";
 import { prisma } from "./lib/prisma.js";
 import { createApp } from "./app.js";
-import { RESIDENT_SESSION_TTL_MS } from "./auth/residentSession.js";
+import { REMEMBERED_RESIDENT_SESSION_TTL_MS, RESIDENT_SESSION_TTL_MS } from "./auth/residentSession.js";
 
 async function startTestServer(app: ReturnType<typeof createApp>): Promise<{ server: Server; baseUrl: string }> {
   const server = createServer(app);
@@ -83,6 +83,7 @@ test("Resident registration stores only a token hash and supports session/logout
   assert.match(cookieHeader, /HttpOnly/i);
   assert.match(cookieHeader, /SameSite=Lax/i);
   assert.match(cookieHeader, /Secure/i);
+  assert.doesNotMatch(cookieHeader, /Expires=|Max-Age=/i);
   const cookie = cookieHeader.split(";", 1)[0];
   const rawToken = cookie.slice(cookie.indexOf("=") + 1);
   const session = await prisma.residentSession.findFirst({ where: { residentId: registerBody.resident.id } });
@@ -190,18 +191,44 @@ test("registration rejects duplicate email and login rejects invalid credentials
   assert.equal(updatedProfile.resident.fullName, "Updated Resident Name");
 });
 
-test("expired Resident sessions are rejected and cleared", async (context) => {
-  let currentTime = new Date("2026-10-11T12:00:00.000Z");
+test("Resident login uses a browser session unless Remember me opts into seven days", async (context) => {
+  const loginTime = new Date("2026-10-11T12:00:00.000Z");
+  let currentTime = loginTime;
   const { server, baseUrl } = await startTestServer(createApp({ now: () => currentTime, sessionCookieSecure: false }));
   const residentIds: string[] = [];
   context.after(async () => { await closeTestServer(server); await cleanResidents(residentIds); });
-  const resident = await registerResident(baseUrl, uniqueEmail());
+  const email = uniqueEmail();
+  const resident = await registerResident(baseUrl, email);
   residentIds.push(resident.id);
 
-  currentTime = new Date(currentTime.getTime() + RESIDENT_SESSION_TTL_MS + 1000);
-  const response = await fetch(`${baseUrl}/api/auth/session`, { headers: { Cookie: resident.cookie } });
-  assert.equal(response.status, 401);
-  assert.match(response.headers.get("set-cookie") ?? "", /Max-Age=0/i);
+  const login = (rememberMe: boolean) => fetch(`${baseUrl}/api/auth/login`, {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ email, password: "phase-two-password", rememberMe }),
+  });
+  const session = (cookie: string) => fetch(`${baseUrl}/api/auth/session`, { headers: { Cookie: cookie } });
+  const normalLogin = await login(false);
+  const rememberedLogin = await login(true);
+  assert.equal(normalLogin.status, 200);
+  assert.equal(rememberedLogin.status, 200);
+  assert.doesNotMatch(normalLogin.headers.get("set-cookie") ?? "", /Expires=|Max-Age=/i);
+  assert.match(rememberedLogin.headers.get("set-cookie") ?? "", /Max-Age=604800/i);
+  assert.ok(rememberedLogin.headers.get("set-cookie")?.includes(
+    `Expires=${new Date(loginTime.getTime() + REMEMBERED_RESIDENT_SESSION_TTL_MS).toUTCString()}`,
+  ));
+  const normal = extractCookie(normalLogin);
+  const remembered = extractCookie(rememberedLogin);
+  assert.equal((await session(normal)).status, 200);
+
+  currentTime = new Date(loginTime.getTime() + RESIDENT_SESSION_TTL_MS);
+  for (const cookie of [resident.cookie, normal]) {
+    const expired = await session(cookie);
+    assert.equal(expired.status, 401);
+    assert.match(expired.headers.get("set-cookie") ?? "", /Max-Age=0/i);
+  }
+  assert.equal((await session(remembered)).status, 200);
+
+  currentTime = new Date(loginTime.getTime() + REMEMBERED_RESIDENT_SESSION_TTL_MS);
+  assert.equal((await session(remembered)).status, 401);
   assert.equal(await prisma.residentSession.count({ where: { residentId: resident.id } }), 0);
 });
 

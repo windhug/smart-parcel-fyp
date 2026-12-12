@@ -6,13 +6,15 @@ import type { DeviceAdapter, DeviceCommand, DeviceCommandResult, DeviceSnapshot 
 export type RangeCalibration = { emptyBaselineCm: readonly number[] } |
   { presentMax: number; emptyMin: number; emptyMax: number };
 const emptyEchoToleranceCm = 1;
+const pickupFartherEchoToleranceCm = 2;
 const nearerEchoMarginCm = 1.5;
 const maxAge = 1500;
 const timing = /^PG_TIMING_V1 pulse_ms=5000 cooldown_ms=(?:(?:0|180000) state=(?:READY|PULSE|DOOR_NOT_CLOSED|NO_ECHO)|180000 state=COOLDOWN)$/;
 const reading = /^PG1 (\d{1,10}) (\d{1,10}) (CLOSED|OPEN|UNKNOWN) (READY|COOLDOWN|PULSE|DOOR_NOT_CLOSED|NO_ECHO) (ON|OFF) (\d{1,5})$/;
 type Frame = { seq: number; openings: number; door: "OPEN" | "CLOSED" | "UNKNOWN"; relay: string; buzzer: "ON" | "OFF"; echo: number; at: Date };
 type Cycle = { id: string; baseline: number; doorCount: number; desired: boolean; openedAt: Date | null;
-  closedAt: Date | null; confirmedAt: Date | null; count: number; invalid: boolean };
+  closedAt: Date | null; confirmedAt: Date | null; acknowledgedAt: Date | null; occupiedEcho: number | null;
+  closingSince: Date | null; closedSamples: number; count: number; invalid: boolean };
 type Reply = "ack" | "refused" | "uncertain";
 
 export function validateCalibration(calibration: RangeCalibration): void {
@@ -45,6 +47,8 @@ export class SerialGuardianAdapter implements DeviceAdapter {
   private pendingExpectedPresence: boolean | null = null;
   private pendingMute: ((received: boolean) => void) | null = null;
   private muteSupported = false;
+  private doorOpenedAt: Date | null = null;
+  private doorAlarmMuted = false;
   private unlockReceipt: { commandId: string; snapshot: DeviceSnapshot } | null = null;
 
   constructor(private readonly write: (message: "pulse" | "mute") => void,
@@ -66,6 +70,15 @@ export class SerialGuardianAdapter implements DeviceAdapter {
     return null;
   }
 
+  private isPickupEchoNearEmpty(echo: number, occupiedEcho: number | null): boolean {
+    if (occupiedEcho === null || !("emptyBaselineCm" in this.calibration)) return false;
+    const cm = echo * 0.0343 / 2;
+    if (cm > 400 || (echo - occupiedEcho) * 0.0343 / 2 < nearerEchoMarginCm) return false;
+    // The extra tolerance applies only to a slightly farther echo after pickup.
+    // A shorter echo or no echo cannot substitute for observed removal.
+    return this.calibration.emptyBaselineCm.some(sample => cm >= sample && cm <= sample + pickupFartherEchoToleranceCm);
+  }
+
   ingest(line: string): void {
     if (!this.healthy) return;
     if (timing.test(line)) { this.verified = true; return; }
@@ -74,6 +87,7 @@ export class SerialGuardianAdapter implements DeviceAdapter {
     if (line === "PG_BUZZER_ACK OFF" && this.pendingMute) {
       const frame = this.current();
       if (frame) this.frame = { ...frame, buzzer: "OFF" };
+      if (frame?.door === "OPEN") this.doorAlarmMuted = true;
       this.pendingMute(!!frame);
       return;
     }
@@ -88,6 +102,8 @@ export class SerialGuardianAdapter implements DeviceAdapter {
         if (this.cycle) {
           this.cycle.baseline = frame.seq;
           this.cycle.doorCount = frame.openings;
+          this.cycle.acknowledgedAt = this.now();
+          if (!this.cycle.desired) this.cycle.occupiedEcho = frame.echo;
         }
         this.frame = { ...frame, relay: "PULSE" };
         this.pending("ack");
@@ -103,6 +119,14 @@ export class SerialGuardianAdapter implements DeviceAdapter {
     if (previous && frame.seq === previous.seq) return;
     const gap = previous !== null && (frame.seq !== previous.seq + 1 || frame.at.getTime() - previous.at.getTime() > maxAge);
     this.frame = frame;
+    if (frame.door === "CLOSED") {
+      this.doorOpenedAt = null;
+      this.doorAlarmMuted = false;
+    } else if (frame.openings !== previous?.openings) {
+      this.doorAlarmMuted = false;
+      // The switch changed between samples. Use the earlier bound so the countdown does not promise extra time.
+      this.doorOpenedAt = previous && !gap && frame.openings === previous.openings + 1 ? previous.at : null;
+    }
     const value = frame.door === "CLOSED" ? this.classify(frame.echo) : null;
     if (gap || previous?.openings !== frame.openings || value === null || value !== this.candidate) this.count = 0;
     this.candidate = value;
@@ -114,9 +138,20 @@ export class SerialGuardianAdapter implements DeviceAdapter {
     if (gap || frame.openings > cycle.doorCount + 1) cycle.invalid = true;
     if (frame.door === "OPEN" && frame.openings === cycle.doorCount + 1 && !cycle.closedAt) cycle.openedAt ??= at;
     if (!cycle.openedAt || !this.verified) return;
-    if (frame.door !== "CLOSED") { cycle.count = 0; cycle.confirmedAt = null; return; }
-    cycle.closedAt ??= at;
-    if (!cycle.invalid && value === cycle.desired && frame.relay !== "PULSE") {
+    // A short CLOSED contact during a lift must not finish the session or
+    // arm manual confirmation. Keep the opening counter guard above even
+    // when a second opening looks like contact chatter.
+    if (gap || previous?.openings !== frame.openings || frame.door !== "CLOSED" || frame.relay === "PULSE") {
+      cycle.closingSince = null;
+      cycle.closedSamples = 0;
+      cycle.count = 0;
+      cycle.confirmedAt = null;
+      if (frame.door !== "CLOSED" || frame.relay === "PULSE") return;
+    }
+    cycle.closingSince ??= at;
+    if (++cycle.closedSamples >= 3) cycle.closedAt ??= cycle.closingSince;
+    const matches = value === cycle.desired || (value === null && this.isPickupEchoNearEmpty(frame.echo, cycle.occupiedEcho));
+    if (!cycle.invalid && matches) {
       if (++cycle.count >= 3) cycle.confirmedAt = at;
     } else { cycle.count = 0; cycle.confirmedAt = null; }
   }
@@ -140,7 +175,10 @@ export class SerialGuardianAdapter implements DeviceAdapter {
       unlockReady: frame?.relay === "READY" && !this.cycle && !this.pending, doorState: frame?.door ?? "UNKNOWN", parcelPresent: frame ? this.presence : null,
       // Electrical command output only, not independent mechanical bolt feedback.
       lockState: !frame ? "UNKNOWN" : frame.relay === "PULSE" ? "UNLOCKED" : "LOCKED",
-      buzzerState: frame?.buzzer ?? "UNKNOWN", observedAt: frame?.at ?? null, receivedAt: frame?.at ?? this.now() };
+      buzzerState: frame?.buzzer ?? "UNKNOWN",
+      doorOpenedAt: frame?.door === "OPEN" ? this.doorOpenedAt : null,
+      doorAlarmMuted: frame?.door === "OPEN" && this.doorAlarmMuted,
+      observedAt: frame?.at ?? null, receivedAt: frame?.at ?? this.now() };
   }
 
   acknowledgedUnlock(commandId: string): DeviceSnapshot | null {
@@ -161,6 +199,15 @@ export class SerialGuardianAdapter implements DeviceAdapter {
   isClosedAndIdle(): boolean {
     const frame = this.current();
     return !!frame && frame.door === "CLOSED" && frame.relay !== "PULSE";
+  }
+
+  unopenedRelockAt(id: string): Date | null {
+    const cycle = this.cycle;
+    const frame = this.current();
+    if (!cycle || cycle.id !== id || this.pending || !cycle.acknowledgedAt || cycle.openedAt ||
+      !frame || frame.seq <= cycle.baseline || frame.door !== "CLOSED" || frame.relay === "PULSE" ||
+      frame.openings !== cycle.doorCount) return null;
+    return frame.at;
   }
 
   release(id: string): void { if (this.cycle?.id === id) this.cycle = null; }
@@ -196,7 +243,8 @@ export class SerialGuardianAdapter implements DeviceAdapter {
     }
     if (command.action === "UNLOCK") {
       this.cycle = { id: command.accessSessionId, baseline: frame.seq, doorCount: frame.openings,
-        desired: !expected, openedAt: null, closedAt: null, confirmedAt: null, count: 0, invalid: false };
+        desired: !expected, openedAt: null, closedAt: null, confirmedAt: null, acknowledgedAt: null,
+        occupiedEcho: null, closingSince: null, closedSamples: 0, count: 0, invalid: false };
     }
     this.pendingExpectedPresence = expected;
     const reply = await new Promise<Reply>((resolve) => {

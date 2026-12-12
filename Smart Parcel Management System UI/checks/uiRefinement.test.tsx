@@ -3,7 +3,8 @@ import { readFileSync } from "node:fs"
 import test from "node:test"
 import React from "react"
 import { renderToStaticMarkup } from "react-dom/server"
-import { Field } from "../src/ui/common.tsx"
+import { Field, StatusBadge, statusLabels } from "../src/ui/common.tsx"
+import type { ParcelStatus } from "../src/phase2/api.ts"
 
 test("field errors preserve existing descriptions and connect label, hint and error", () => {
   const html = renderToStaticMarkup(
@@ -38,14 +39,17 @@ function contrast(a: string, b: string) {
   return (light + .05) / (dark + .05)
 }
 
-test("Parcel Guardian palette meets its intended contrast targets", () => {
+function palette() {
   const css = readFileSync(new URL("../src/index.css", import.meta.url), "utf8")
-  function token(name: string) {
+  return (name: string) => {
     const value = css.match(new RegExp(`--${name}:\\s*(#[\\da-f]{6})`, "i"))?.[1]
     assert.ok(value, name)
     return value
   }
+}
 
+test("Parcel Guardian palette meets its intended contrast targets", () => {
+  const token = palette()
   const paper = token("pg-paper")
   const canvas = token("pg-canvas")
   const tint = token("pg-tint")
@@ -56,4 +60,23 @@ test("Parcel Guardian palette meets its intended contrast targets", () => {
   assert.ok(contrast(token("pg-accent"), paper) >= 4.5)
   assert.ok(contrast(token("pg-accent-text"), canvas) >= 4.5)
   assert.ok(contrast(token("pg-ink"), "#ffffff") >= 7)
+})
+
+test("parcel and notification tones have distinct, readable foreground and background pairs", () => {
+  const token = palette()
+  const tones = ["amber", "blue", "green", "plum", "red", "slate"]
+  for (const suffix of ["ink", "bg"])
+    assert.equal(new Set(tones.map((tone) => token(`status-${tone}-${suffix}`))).size, tones.length)
+  for (const tone of tones)
+    assert.ok(contrast(token(`status-${tone}-ink`), token(`status-${tone}-bg`)) >= 4.5, tone)
+
+  const statusTones: Record<ParcelStatus, string> = {
+    PENDING: "amber", VERIFIED: "blue", READY_FOR_COLLECTION: "green", COLLECTED: "plum",
+  }
+  for (const status of Object.keys(statusTones) as ParcelStatus[]) {
+    const html = renderToStaticMarkup(<StatusBadge status={status} />)
+    assert.match(html, new RegExp(`tone-${statusTones[status]}`))
+    assert.ok(html.includes(`data-status="${status}"`))
+    assert.ok(html.includes(statusLabels[status]))
+  }
 })

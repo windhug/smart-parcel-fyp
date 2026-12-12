@@ -9,3 +9,20 @@ dist/
 /hardware/ESP32_CAM_Camera_Test_Draft/scan-success/
 
 /.guardian-local/
+
+# Keep coursework drafts, local assistant files and export copies on this PC.
+/_Archive/
+/.agents/
+/.codex-remote-attachments/
+/HARDWARE_WORK_TRANSFER/
+/HARDWARE_WORK_TRANSFER.zip
+/report/
+/output/
+/tmp/
+/*.lnk
+
+# Local camera captures and firmware build products. Keep source and test fixtures.
+/hardware/ESP32_CAM_Camera_Test_Draft/.qr-continuous-runtime.json
+/hardware/ESP32_CAM_Camera_Test_Draft/esp32-cam-test-*.jpg
+/hardware/ESP32_CAM_Camera_Test_Draft/qr_test*.jpg
+/hardware/Parcel_Guardian_DevKit/build/

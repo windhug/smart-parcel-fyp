@@ -4,7 +4,8 @@ import { hasCurrentDeviceState, hasFreshCommandReadback, type DeviceAdapter } fr
 import { MockDeviceAdapter } from "../device/MockDeviceAdapter.js";
 import { isUniqueConstraintError, sendApiError } from "../http/errors.js";
 import { dispatchTelegramAlert, type TelegramSender } from "../notifications/telegram.js";
-import { assessBoxState, hasKnownOpenSessionState } from "../phase3/boxState.js";
+import { assessBoxState, canConfirmPickupManually, hasKnownOpenSessionState } from "../phase3/boxState.js";
+import { boxUnlockMs } from "../phase3/doorGuidance.js";
 import { executeDeviceCommand, expireAccessSessions, recordAccessAudit } from "../phase3/accessSession.js";
 
 type MockEvent = "DOOR_OPEN" | "PARCEL_REMOVED" | "DOOR_CLOSED";
@@ -108,7 +109,7 @@ export function createCollectionRouter(options: CollectionRouteOptions): Router 
     const residentId = response.locals.residentId as string;
     await expireAccessSessions(database, now(), deviceAdapter);
     const parcel = await database.parcel.findFirst({
-      where: { id: request.params.parcelId, residentId },
+      where: { id: request.params.parcelId, residentId, archivedAt: null },
       select: { id: true, trackingNumber: true, status: true, residentId: true },
     });
     if (!parcel) {
@@ -174,11 +175,16 @@ export function createCollectionRouter(options: CollectionRouteOptions): Router 
     let session;
     try {
       session = await database.$transaction(async (transaction) => {
-        const currentParcel = await transaction.parcel.findFirst({ where: { id: parcel.id, residentId } });
+        const currentParcel = await transaction.parcel.findFirst({ where: { id: parcel.id, residentId, archivedAt: null } });
         if (!currentParcel || currentParcel.status !== ParcelStatus.READY_FOR_COLLECTION) throw new Error("PARCEL_NOT_READY");
         if (await transaction.accessSession.findFirst({ where: { status: "ACTIVE" }, select: { id: true } })) {
           throw new Error("ACCESS_SESSION_ACTIVE");
         }
+        // A new pickup starts from an occupied box, so an older empty reading can no longer be confirmed.
+        await transaction.accessSession.updateMany({
+          where: { parcelId: parcel.id, residentId, type: "COLLECTION", status: "COMPLETED", awaitingConfirmation: true },
+          data: { awaitingConfirmation: false },
+        });
         const created = await transaction.accessSession.create({
           data: { parcelId: parcel.id, residentId, type: "COLLECTION", status: "ACTIVE", createdAt, expiresAt },
         });
@@ -226,10 +232,15 @@ export function createCollectionRouter(options: CollectionRouteOptions): Router 
       accessSessionId: session.id,
       details: JSON.stringify({ source: unlockedState.source }),
     });
+    const checkedAt = now();
+    const openingTime = unlockedState.source === "DEVICE" && unlock.acknowledgedAt
+      ? { remainingMs: Math.max(0, boxUnlockMs - (checkedAt.getTime() - unlock.acknowledgedAt.getTime())), checkedAt }
+      : undefined;
     response.status(201).json({
       session: viewSession(session),
       parcel: { id: parcel.id, trackingNumber: parcel.trackingNumber, status: parcel.status },
       box: { state: "UNLOCKED", source: unlockedState.source },
+      openingTime,
     });
   });
 
@@ -366,12 +377,13 @@ export function createCollectionRouter(options: CollectionRouteOptions): Router 
   router.post("/parcels/:parcelId/collection/confirm", async (request, response) => {
     const residentId = response.locals.residentId as string;
     const sessionId = isRecord(request.body) && typeof request.body.sessionId === "string" ? request.body.sessionId : "";
+    const manual = isRecord(request.body) && request.body.confirmRemoved === true;
     if (!sessionId) {
       sendApiError(response, 400, "COLLECTION_SESSION_REQUIRED", "Confirm the completed collection session.");
       return;
     }
     const parcel = await database.parcel.findFirst({
-      where: { id: request.params.parcelId, residentId },
+      where: { id: request.params.parcelId, residentId, archivedAt: null },
       select: { id: true, residentId: true, trackingNumber: true, status: true },
     });
     if (!parcel) {
@@ -382,16 +394,32 @@ export function createCollectionRouter(options: CollectionRouteOptions): Router 
       sendApiError(response, 409, "PARCEL_NOT_READY", "This parcel does not have a collection awaiting confirmation.");
       return;
     }
-    const session = await database.accessSession.findFirst({
-      where: { id: sessionId, parcelId: parcel.id, residentId, type: "COLLECTION", status: "COMPLETED", awaitingConfirmation: true },
-    });
-    if (!session || !session.parcelRemovedAt || !session.lockSucceededAt) {
-      sendApiError(response, 409, "COLLECTION_NOT_PHYSICALLY_CONFIRMED", "The device workflow has not confirmed parcel removal and relocking.");
+    const attempts = {
+      where: { parcelId: parcel.id, residentId, type: "COLLECTION" as const },
+      orderBy: [{ createdAt: "desc" as const }, { id: "desc" as const }],
+    };
+    const session = await database.accessSession.findFirst(attempts);
+    const hasSensorConfirmation = session?.status === "COMPLETED" && session.awaitingConfirmation &&
+      Boolean(session.parcelRemovedAt && session.lockSucceededAt);
+    if (!session || session.id !== sessionId ||
+        (manual ? !canConfirmPickupManually(session) : !hasSensorConfirmation)) {
+      sendApiError(response, 409, "COLLECTION_NOT_PHYSICALLY_CONFIRMED", manual
+        ? "We can’t confirm that the door opened and closed for this pickup. Refresh the parcel and try again."
+        : "The box hasn’t confirmed pickup and locking yet.");
       return;
     }
     const snapshot = await deviceAdapter.readState();
-    const box = assessBoxState(snapshot, false);
-    if (!box.available) {
+    const closedAt = session.doorClosedAt;
+    const observedAt = snapshot.observedAt;
+    if (manual && (snapshot.source !== "DEVICE" || !snapshot.doorLockCurrent ||
+      snapshot.doorState !== "CLOSED" || snapshot.lockState !== "LOCKED" ||
+      !closedAt || !observedAt || observedAt < closedAt)) {
+      sendApiError(response, 409, "PICKUP_LOCK_NOT_CONFIRMED", snapshot.doorLockCurrent && snapshot.doorState === "OPEN"
+        ? "Close the door, then try again."
+        : "We’re waiting for the box to report that the door is closed and locked. Refresh and try again.");
+      return;
+    }
+    if (!manual && !assessBoxState(snapshot, false).available) {
       sendApiError(response, 409, "BOX_NOT_CONFIRMED_EMPTY", "The box must be confirmed empty, closed, and locked before collection can be recorded.");
       return;
     }
@@ -400,18 +428,27 @@ export function createCollectionRouter(options: CollectionRouteOptions): Router 
     let outcome: { residentId: string; parcelId: string; trackingNumber: string };
     try {
       outcome = await database.$transaction(async (transaction) => {
+      const latest = await transaction.accessSession.findFirst({ ...attempts, select: { id: true } });
+      if (latest?.id !== session.id) throw new Error("COLLECTION_ALREADY_CONFIRMED");
+      if (manual && await transaction.accessSession.findFirst({
+        where: { id: { not: session.id }, status: "ACTIVE" }, select: { id: true },
+      })) throw new Error("ACCESS_SESSION_ACTIVE");
       const confirmedSession = await transaction.accessSession.updateMany({
-        where: { id: session.id, status: "COMPLETED", awaitingConfirmation: true },
-        data: { awaitingConfirmation: false },
+        where: { id: session.id, status: session.status, awaitingConfirmation: session.awaitingConfirmation },
+        data: manual ? { status: "COMPLETED", completedAt: session.completedAt ?? completedAt,
+          awaitingConfirmation: false, lockSucceededAt: session.lockSucceededAt ?? observedAt, failureReason: null }
+          : { awaitingConfirmation: false },
       });
       if (confirmedSession.count !== 1) throw new Error("COLLECTION_ALREADY_CONFIRMED");
       const changed = await transaction.parcel.updateMany({
-        where: { id: parcel.id, residentId, status: ParcelStatus.READY_FOR_COLLECTION },
+        where: { id: parcel.id, residentId, status: ParcelStatus.READY_FOR_COLLECTION, archivedAt: null },
         data: { status: ParcelStatus.COLLECTED },
       });
       if (changed.count !== 1) throw new Error("COLLECTION_ALREADY_CONFIRMED");
       await transaction.parcelStatusHistory.create({
-        data: { parcelId: parcel.id, status: ParcelStatus.COLLECTED, changedAt: completedAt, note: "Resident confirmed collection after parcel removal and electronic relocking." },
+        data: { parcelId: parcel.id, status: ParcelStatus.COLLECTED, changedAt: completedAt, note: manual
+          ? "Resident marked the parcel as picked up after the box reported the door closed and locked."
+          : "Resident confirmed collection after parcel removal and electronic relocking." },
       });
       await transaction.notification.create({
         data: {
@@ -421,19 +458,27 @@ export function createCollectionRouter(options: CollectionRouteOptions): Router 
           category: "COLLECTION",
           status: "SENT",
           title: "Parcel collected",
-          message: `Parcel ${parcel.trackingNumber} was marked collected after the box was confirmed empty and locked.`,
+          message: manual ? `You marked parcel ${parcel.trackingNumber} as picked up.`
+            : `Parcel ${parcel.trackingNumber} was marked collected after the box was confirmed empty and locked.`,
           createdAt: completedAt,
           sentAt: completedAt,
         },
       });
       await transaction.auditLog.create({
-        data: { eventType: "PARCEL_COLLECTED", actorType: "RESIDENT", actorResidentId: residentId, parcelId: parcel.id, accessSessionId: session.id },
+        data: { eventType: "PARCEL_COLLECTED", actorType: "RESIDENT", actorResidentId: residentId,
+          parcelId: parcel.id, accessSessionId: session.id, details: manual ? JSON.stringify({
+            method: "RESIDENT_ATTESTATION", occupancy: snapshot.parcelPresent, previousFailure: session.failureReason,
+          }) : undefined },
       });
       return { residentId, parcelId: parcel.id, trackingNumber: parcel.trackingNumber };
       });
     } catch (error) {
       if (error instanceof Error && error.message === "COLLECTION_ALREADY_CONFIRMED") {
         sendApiError(response, 409, "COLLECTION_ALREADY_CONFIRMED", "This collection has already been confirmed.");
+        return;
+      }
+      if (error instanceof Error && error.message === "ACCESS_SESSION_ACTIVE") {
+        sendApiError(response, 409, "ACCESS_SESSION_ACTIVE", "Wait until the current use of the box finishes, then try again.");
         return;
       }
       throw error;

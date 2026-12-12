@@ -1,4 +1,4 @@
-import { useEffect, useState, type ReactNode } from "react"
+import { useEffect, useRef, useState, type ReactNode } from "react"
 import type { BoxAvailability, DeviceState } from "../phase2/api"
 import { requestApi } from "../phase2/apiRequest"
 import { Button, formatDate } from "./common"
@@ -9,9 +9,22 @@ export type DeviceStatusProps = {
   lastKnownDeviceState: DeviceState | null
   availability: BoxAvailability | null
   unavailable: boolean
+  onManage?: () => void
 }
 
-function BoxOwnerControls() {
+function BoxOwnerControls({ onManage, state, unavailable }: Pick<DeviceStatusProps, "onManage" | "state" | "unavailable">) {
+  const inFlight = useRef(false)
+  const [unlockUntil, setUnlockUntil] = useState(0)
+  useEffect(() => {
+    if (!unlockUntil) return
+    const timer = window.setTimeout(() => {
+      setUnlockUntil(0)
+      setMessage("")
+    }, Math.max(0, unlockUntil - Date.now()))
+    return () => window.clearTimeout(timer)
+  }, [unlockUntil])
+  const canUnlock = !unavailable && state?.freshness === "CURRENT" && state.connectionStatus === "CONNECTED" &&
+    state.doorState === "CLOSED" && state.lockState === "LOCKED" && state.unlockReady !== false
   const [enabled, setEnabled] = useState(false)
   const [action, setAction] = useState<"unlock" | "mute" | null>(null)
   const [message, setMessage] = useState("")
@@ -25,25 +38,30 @@ function BoxOwnerControls() {
   }, [])
 
   async function send(control: "unlock" | "mute") {
-    if (action) return
+    if (action || inFlight.current || (control === "unlock" && (unlockUntil || !canUnlock))) return
+    inFlight.current = true
+    const deadline = Date.now() + 5000
     setAction(control)
     setError("")
     setMessage("")
     try {
       await requestApi(`/box-owner/${control}`, { method: "POST" })
-      setMessage(control === "unlock" ? "Unlock command acknowledged. Close the box by hand afterward."
-        : "Buzzer silenced for this opening. The door alarm resets once the door closes.")
+      if (control === "unlock") {
+        setUnlockUntil(deadline)
+        setMessage(deadline > Date.now() ? "Pull the front door open now, then close it when you’re done." : "")
+      } else setMessage("Alarm muted until you close the door.")
     } catch (failure) {
-      setError(failure instanceof Error ? failure.message : "The box did not confirm the command.")
-    } finally { setAction(null) }
+      setError(failure instanceof Error ? failure.message : "We couldn’t confirm what the box did. Check the box before trying again.")
+    } finally { inFlight.current = false; setAction(null) }
   }
 
   if (!enabled) return null
   return (
     <div className="mt-4 grid gap-2">
       <div className="flex flex-wrap gap-2">
-        <Button variant="secondary" disabled={action !== null} onClick={() => void send("unlock")}>Unlock box for 5 seconds</Button>
-        <Button variant="secondary" disabled={action !== null} onClick={() => void send("mute")}>Silence buzzer</Button>
+        <Button variant="secondary" disabled={action !== null || !canUnlock || Boolean(unlockUntil)} onClick={() => void send("unlock")}>{action === "unlock" ? "Unlocking…" : "Unlock box for 5 seconds"}</Button>
+        <Button variant="secondary" disabled={action !== null} onClick={() => void send("mute")}>{action === "mute" ? "Muting…" : "Mute alarm"}</Button>
+        {onManage && <Button variant="secondary" onClick={onManage}>Manage box</Button>}
       </div>
       {message && <p role="status" className="text-sm">{message}</p>}
       {error && <p role="alert" className="text-sm">{error}</p>}
@@ -56,12 +74,14 @@ export default function DeviceStatus({
   lastKnownDeviceState,
   availability,
   unavailable,
+  onManage,
   children,
 }: DeviceStatusProps & { children?: ReactNode }) {
   const current = !unavailable && state?.freshness === "CURRENT"
+  const doorLockCurrent = current || (!unavailable && state?.doorLockCurrent === true)
   const freshness =
     unavailable || !state || state.freshness === "UNKNOWN"
-      ? "Unavailable"
+      ? doorLockCurrent ? "Contents unknown" : "Unavailable"
       : state.freshness === "STALE"
         ? "Stale"
         : "Current"
@@ -71,29 +91,29 @@ export default function DeviceStatus({
         AVAILABLE: "Empty · closed · locked",
         OCCUPIED: "Occupied",
         EMPTY: "Empty",
-        UNAVAILABLE: "Access unavailable",
+        UNAVAILABLE: "Deliveries paused",
         UNKNOWN: "Access blocked",
       }[availability?.state ?? "UNKNOWN"]
   const rows = [
     [
       "Connection",
-      current
+      doorLockCurrent
         ? "Connected"
         : state?.connectionStatus === "DISCONNECTED"
           ? "Disconnected"
           : "Unknown",
     ],
     [
-      "Parcel presence",
+      "Parcel inside",
       current && state.parcelPresent !== null
         ? state.parcelPresent
-          ? "Present"
-          : "Absent"
+          ? "Yes"
+          : "No"
         : "Unknown",
     ],
     [
       "Door",
-      current
+      doorLockCurrent
         ? state.doorState === "CLOSED"
           ? "Closed"
           : state.doorState === "OPEN"
@@ -102,8 +122,8 @@ export default function DeviceStatus({
         : "Unknown",
     ],
     [
-      "Electronic lock",
-      current
+      "Lock",
+      doorLockCurrent
         ? state.lockState === "LOCKED"
           ? "Locked"
           : state.lockState === "UNLOCKED"
@@ -133,8 +153,9 @@ export default function DeviceStatus({
       <div className="panel-body">
         <p className="font-semibold text-sm">{availabilityLabel}</p>
         <p className="mt-1 text-xs text-muted">
-          {deviceReportProblem(state, unavailable) ?? (availability?.state === "AVAILABLE"
-            ? "Reported box conditions only. Delivery also requires an eligible parcel, no parcel awaiting collection and no conflicting access session."
+          {doorLockCurrent && !current ? "The box can report its door and lock. It can’t tell whether anything is inside."
+            : deviceReportProblem(state, unavailable) ?? (availability?.state === "AVAILABLE"
+            ? "The box is ready. To deliver a parcel, use the tracking number the resident added."
             : availability?.reason)}
         </p>
         <dl className="device-details">
@@ -150,26 +171,26 @@ export default function DeviceStatus({
             <>
               <p>
                 {state.source === "MOCK"
-                  ? "Simulated device report. Physical hardware is not connected."
-                  : "Current device report."}
+                  ? "Practice box."
+                  : "Latest update from the box."}
               </p>
               <p className="mt-1">
-                Reported {formatDate(state.receivedAt, true)}
+                Updated {formatDate(state.receivedAt, true)}
               </p>
             </>
           ) : (
             <p>
               {state?.source === "NOT_CONFIGURED"
-                ? "Device integration is not configured."
+                ? "The box hasn’t been set up."
                 : freshness === "Stale"
-                  ? "This report is stale and cannot authorize access."
-                  : "No current confirmed report is available."}
+                  ? "The box needs to send a new update before it can open."
+                  : "Waiting for the box to send its status."}
             </p>
           )}
         </div>
         {!current && lastKnownDeviceState && (
           <div className="last-known">
-            <p className="font-semibold">Last known state · stale</p>
+            <p className="font-semibold">Last update from the box</p>
             <p className="mt-1">
               Parcel{" "}
               {lastKnownDeviceState.parcelPresent === null
@@ -186,7 +207,7 @@ export default function DeviceStatus({
             </p>
           </div>
         )}
-        <BoxOwnerControls />
+        <BoxOwnerControls onManage={onManage} state={state} unavailable={unavailable} />
         {children}
       </div>
     </section>

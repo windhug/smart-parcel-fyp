@@ -1,6 +1,7 @@
 import { Router } from "express";
 import { ParcelStatus, type PrismaClient } from "../generated/prisma/client.js";
 import { isUniqueConstraintError, sendApiError } from "../http/errors.js";
+import { canConfirmPickupManually } from "../phase3/boxState.js";
 
 const statuses = Object.values(ParcelStatus);
 
@@ -68,6 +69,7 @@ export function createParcelRouter(database: PrismaClient, now: () => Date): Rou
     const parcels = await database.parcel.findMany({
       where: {
         residentId,
+        archivedAt: null,
         ...(statusValue ? { status: statusValue as ParcelStatus } : {}),
         ...(search
           ? {
@@ -170,12 +172,12 @@ export function createParcelRouter(database: PrismaClient, now: () => Date): Rou
   router.get("/:parcelId", async (request, response) => {
     const residentId = response.locals.residentId as string;
     const parcel = await database.parcel.findFirst({
-      where: { id: request.params.parcelId, residentId },
+      where: { id: request.params.parcelId, residentId, archivedAt: null },
       include: {
         statusHistory: { orderBy: { changedAt: "asc" } },
         accessSessions: {
-          where: { type: "COLLECTION", OR: [{ status: "ACTIVE" }, { awaitingConfirmation: true }] },
-          orderBy: { createdAt: "desc" },
+          where: { type: "COLLECTION" },
+          orderBy: [{ createdAt: "desc" }, { id: "desc" }],
           take: 1,
         },
       },
@@ -200,7 +202,10 @@ export function createParcelRouter(database: PrismaClient, now: () => Date): Rou
               status: parcel.accessSessions[0].status,
               expiresAt: parcel.accessSessions[0].expiresAt,
               awaitingConfirmation: parcel.accessSessions[0].awaitingConfirmation,
+              manualConfirmationAvailable: canConfirmPickupManually(parcel.accessSessions[0]),
+              missedOpening: parcel.accessSessions[0].failureReason === "OPEN_WINDOW_EXPIRED",
               doorOpenedAt: parcel.accessSessions[0].doorOpenedAt,
+              doorClosedAt: parcel.accessSessions[0].doorClosedAt,
               parcelRemovedAt: parcel.accessSessions[0].parcelRemovedAt,
               lockSucceededAt: parcel.accessSessions[0].lockSucceededAt,
             }

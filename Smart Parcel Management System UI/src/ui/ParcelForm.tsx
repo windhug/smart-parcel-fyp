@@ -2,6 +2,13 @@ import { useState, type FormEvent } from "react"
 import type { ParcelInput } from "../phase2/useResidentApp"
 import type { ApiError } from "../phase2/apiRequest"
 import { Button, Field, PageHeading } from "./common"
+import TrackingNumberField from "./TrackingNumberField"
+
+const courierServices = [
+  "SPX Express", "J&T Express", "Pos Laju", "Ninja Van", "GDEX",
+  "DHL eCommerce", "City-Link Express", "Skynet", "KEX Express",
+  "Line Clear Express", "Teleport", "Aramex", "DHL Express", "FedEx", "UPS",
+]
 
 export default function ParcelForm({
   onSubmit,
@@ -13,6 +20,7 @@ export default function ParcelForm({
   const [trackingNumber, setTrackingNumber] = useState("")
   const [senderName, setSenderName] = useState("")
   const [courierService, setCourierService] = useState("")
+  const [otherCourierService, setOtherCourierService] = useState("")
   const [category, setCategory] = useState("")
   const [expectedDeliveryAt, setExpectedDeliveryAt] = useState("")
   const [comments, setComments] = useState("")
@@ -28,7 +36,7 @@ export default function ParcelForm({
       const failure = await onSubmit({
         trackingNumber,
         senderName,
-        courierService,
+        courierService: courierService === "other" ? otherCourierService.trim() : courierService,
         category: category.trim() || null,
         expectedDeliveryAt: expectedDeliveryAt || null,
         comments: comments.trim() || null,
@@ -48,24 +56,17 @@ export default function ParcelForm({
     <div className="max-w-[800px]">
       <PageHeading
         title="Register parcel"
-        description="Add an expected parcel to your records."
+        description="Add a parcel you’re expecting."
       />
       <form onSubmit={submit} className="panel panel-body">
         <div className="form-grid">
-          <Field
-            label="Tracking number"
-            hint="Must be unique, including parcels already collected."
+          <TrackingNumberField
+            hint="Use the number on the shipping label or in your order details."
             error={trackingError}
-          >
-            <input
-              className="field-input mono"
-              name="trackingNumber"
-              required
-              maxLength={128}
-              value={trackingNumber}
-              onChange={(event) => { setTrackingNumber(event.target.value); setTrackingError("") }}
-            />
-          </Field>
+            disabled={submitting}
+            value={trackingNumber}
+            onChange={value => { setTrackingNumber(value); setTrackingError("") }}
+          />
           <Field label="Sender name">
             <input
               className="field-input"
@@ -75,15 +76,32 @@ export default function ParcelForm({
               onChange={(event) => setSenderName(event.target.value)}
             />
           </Field>
-          <Field label="Courier service">
-            <input
+          <Field label="Delivery company">
+            <select
               className="field-input"
+              name="courierService"
               required
-              maxLength={120}
               value={courierService}
               onChange={(event) => setCourierService(event.target.value)}
-            />
+            >
+              <option value="" disabled>Choose a delivery company</option>
+              {courierServices.map((courier) => <option key={courier}>{courier}</option>)}
+              <option value="other">Other</option>
+            </select>
           </Field>
+          {courierService === "other" && (
+            <Field label="Delivery company name">
+              <input
+                className="field-input"
+                name="otherCourierService"
+                required
+                pattern={".*\\S.*"}
+                maxLength={120}
+                value={otherCourierService}
+                onChange={(event) => setOtherCourierService(event.target.value)}
+              />
+            </Field>
+          )}
           <Field label="Category" optional>
             <input
               className="field-input"

@@ -111,6 +111,7 @@ model Parcel {
   status             ParcelStatus          @default(PENDING)
   createdAt          DateTime              @default(now())
   updatedAt          DateTime              @updatedAt
+  archivedAt         DateTime?
   resident           Resident              @relation(fields: [residentId], references: [id], onDelete: Restrict)
   statusHistory      ParcelStatusHistory[]
   accessSessions     AccessSession[]

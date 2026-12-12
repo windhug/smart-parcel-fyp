@@ -1,18 +1,33 @@
+import { useEffect, useState } from "react"
 import useResidentApp from "./useResidentApp"
 import AuthScreen from "../ui/AuthScreen"
 import ResidentShell from "../ui/ResidentShell"
 import Dashboard from "../ui/Dashboard"
 import { ParcelDetailPage, ParcelsPage } from "../ui/ParcelViews"
 import ParcelForm from "../ui/ParcelForm"
-import { NotificationsPage, ProfilePage } from "../ui/AccountViews"
+import { ProfilePage } from "../ui/AccountViews"
+import NotificationsPage from "../ui/NotificationsPage"
+import BoxManagement from "../ui/BoxManagement"
 import { Alert, Button, EmptyState } from "../ui/common"
 
 export default function ResidentApp() {
-  const app = useResidentApp()
+  // Remount the whole signed-in tree so delayed requests from the previous
+  // account cannot write private details into a new sign-in.
+  const [generation, setGeneration] = useState(0)
+  useEffect(() => {
+    const expire = () => setGeneration(value => value + 1)
+    window.addEventListener("guardian:session-ended", expire)
+    return () => window.removeEventListener("guardian:session-ended", expire)
+  }, [])
+  return <ResidentSession key={generation} expired={generation > 0} />
+}
+
+function ResidentSession({ expired }: { expired: boolean }) {
+  const app = useResidentApp(expired)
   if (app.checkingSession)
     return (
       <main className="auth-page text-muted" role="status">
-        Loading session…
+        Checking your sign-in…
       </main>
     )
   if (!app.resident)
@@ -30,6 +45,7 @@ export default function ResidentApp() {
     lastKnownDeviceState: app.lastKnownDeviceState,
     availability: app.boxAvailability,
     unavailable: app.deviceUnavailable,
+    onManage: () => app.navigate("box-management"),
   }
 
   return (
@@ -38,11 +54,13 @@ export default function ResidentApp() {
       page={app.page}
       unreadCount={app.unreadCount}
       loading={app.loadingData}
+      navigationActivity={app.navigationActivity}
       onNavigate={app.navigate}
       onLogout={app.handleLogout}
       onRefresh={app.refreshVisible}
     >
       {app.error && <Alert kind="error">{app.error}</Alert>}
+      {app.refreshError && <Alert kind="error">{app.refreshError}</Alert>}
       {app.success && <Alert kind="success">{app.success}</Alert>}
       {app.page === "dashboard" && (
         <Dashboard
@@ -72,6 +90,7 @@ export default function ResidentApp() {
           onSearchChange={app.setParcelSearch}
           onFilterChange={app.setParcelFilter}
           onOpen={app.openParcel}
+          onDelete={app.deleteParcel}
           onRegister={() => app.navigate("register")}
         />
       )}
@@ -88,7 +107,9 @@ export default function ResidentApp() {
           mockControlsEnabled={app.mockControlsEnabled}
           busy={app.accessBusy}
           onBack={() => app.navigate("parcels")}
+          onDelete={app.deleteParcel}
           onStartCollection={app.startCollection}
+          openingTime={app.collectionOpening}
           onCollectionEvent={app.collectionEvent}
           onConfirmCollection={app.confirmCollection}
         />
@@ -116,8 +137,12 @@ export default function ResidentApp() {
           onMarkAll={app.markAllNotifications}
         />
       )}
+      {app.page === "box-management" && (
+        <BoxManagement onBack={() => app.navigate("dashboard")} onChange={app.refreshVisible} />
+      )}
       {app.page === "profile" && (
-        <ProfilePage resident={app.resident} onSave={app.updateProfile} />
+        <ProfilePage resident={app.resident} onSave={app.updateProfile} onLogout={app.handleLogout}
+          onHome={() => app.navigate("dashboard")} />
       )}
     </ResidentShell>
   )

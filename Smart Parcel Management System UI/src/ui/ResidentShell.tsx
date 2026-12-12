@@ -1,13 +1,19 @@
-import { useEffect, useRef, useState, type ReactNode } from "react"
+import { useEffect, useRef, type ReactNode } from "react"
 import type { Resident } from "../phase2/api"
 import type { Page } from "../phase2/useResidentApp"
-import { Brand, Button } from "./common"
+import { Brand, Button, PortalSwitch } from "./common"
+
+const pageLabels: Record<Page, string> = {
+  dashboard: "Dashboard", parcels: "Parcels", detail: "Parcel details",
+  register: "Register parcel", notifications: "Notifications", profile: "Profile", "box-management": "Box management",
+}
 
 export default function ResidentShell({
   resident,
   page,
   unreadCount,
   loading,
+  navigationActivity,
   onNavigate,
   onLogout,
   onRefresh,
@@ -17,38 +23,27 @@ export default function ResidentShell({
   page: Page
   unreadCount: number
   loading: boolean
+  navigationActivity?: string
   onNavigate: (page: Page) => void
   onLogout: () => Promise<void>
   onRefresh: () => Promise<void>
   children: ReactNode
 }) {
-  const [menuOpen, setMenuOpen] = useState(false)
   const mainRef = useRef<HTMLElement>(null)
-  const menuButtonRef = useRef<HTMLButtonElement>(null)
   useEffect(() => {
     mainRef.current?.focus({ preventScroll: true })
     window.scrollTo({ top: 0, behavior: "instant" })
   }, [page])
 
-  useEffect(() => {
-    if (!menuOpen) return
-    const dismiss = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
-        setMenuOpen(false)
-        menuButtonRef.current?.focus()
-      }
-    }
-    window.addEventListener("keydown", dismiss)
-    return () => window.removeEventListener("keydown", dismiss)
-  }, [menuOpen])
   const navigation: Array<{
     id: Page
     label: string
+    mobileLabel?: string
   }> = [
-    { id: "dashboard", label: "Dashboard" },
+    { id: "dashboard", label: "Dashboard", mobileLabel: "Home" },
     { id: "parcels", label: "Parcels" },
-    { id: "register", label: "Register parcel" },
-    { id: "notifications", label: "Notifications" },
+    { id: "register", label: "Register parcel", mobileLabel: "Register" },
+    { id: "notifications", label: "Notifications", mobileLabel: "Alerts" },
     { id: "profile", label: "Profile" },
   ]
   const navItems = navigation.map((item) => (
@@ -61,12 +56,10 @@ export default function ResidentShell({
           ? "page"
           : undefined
       }
-      onClick={() => {
-        onNavigate(item.id)
-        setMenuOpen(false)
-      }}
+      onClick={() => onNavigate(item.id)}
     >
-      <span>{item.label}</span>
+      <span className={item.mobileLabel ? "nav-label-desktop" : undefined}>{item.label}</span>
+      {item.mobileLabel && <span className="nav-label-mobile">{item.mobileLabel}</span>}
       {item.id === "notifications" && unreadCount > 0 && (
         <span className="nav-count" aria-label={`${unreadCount} unread`}>
           {unreadCount}
@@ -85,7 +78,14 @@ export default function ResidentShell({
       </a>
       <header className="app-header">
         <div className="header-inner">
-          <Brand caption="Resident portal" />
+          <a href="/" className="resident-home" aria-label="Parcel Guardian home" onClick={(event) => {
+            if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return
+            event.preventDefault()
+            onNavigate("dashboard")
+            window.scrollTo({ top: 0, behavior: "instant" })
+          }}>
+            <Brand caption="Resident portal" />
+          </a>
           <div className="header-tools">
             <span className="header-account" title={resident.email}>
               {resident.fullName}
@@ -98,34 +98,21 @@ export default function ResidentShell({
             >
               {loading ? "Refreshing…" : "Refresh"}
             </Button>
-            <Button className="desktop-sign-out" variant="ghost" onClick={onLogout}>
-              Sign out
-            </Button>
-            <Button
-              className="menu-toggle"
-              ref={menuButtonRef}
-              variant="secondary"
-              aria-controls="resident-navigation"
-              aria-expanded={menuOpen}
-              onClick={() => setMenuOpen(!menuOpen)}
-            >
-              {menuOpen ? "Close" : "Menu"}
+            <PortalSwitch className="role-switch" href="/courier" label="Courier" pending="Opening Courier…" ariaLabel="Switch to Courier" />
+            <Button className="desktop-sign-out" variant="ghost" disabled={navigationActivity === "Signing out…"} onClick={onLogout}>
+              {navigationActivity === "Signing out…" ? navigationActivity : "Sign out"}
             </Button>
           </div>
         </div>
-        <nav
-          id="resident-navigation"
-          aria-label="Resident navigation"
-          className={`resident-nav ${menuOpen ? "is-open" : ""}`}
-        >
+        <nav aria-label="Resident navigation" className="resident-nav">
           {navItems}
-          <button type="button" className="nav-item mobile-sign-out" onClick={onLogout}>
-            Sign out
-          </button>
         </nav>
       </header>
       <main id="main-content" className="workspace" ref={mainRef} tabIndex={-1}>
-        {children}
+        <p className={navigationActivity ? "page-feedback inline-progress" : "sr-only"} role="status">
+          {navigationActivity || `${pageLabels[page]} opened`}
+        </p>
+        <div className="page-arrival" key={page}>{children}</div>
       </main>
     </div>
   )

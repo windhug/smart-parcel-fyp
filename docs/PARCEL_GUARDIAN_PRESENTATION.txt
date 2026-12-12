@@ -3,12 +3,16 @@ PARCEL GUARDIAN | PRESENTATION QUICK START
 Double-click "Parcel Guardian.cmd" in the project folder. Keep its window open.
 There is no need to open Codex, PowerShell or a separate server console.
 
+With the box already set up, plug both USB cables into the PC and click
+Start Live Box. The launcher checks the connections and opens Resident.
+For a practice delivery on this PC, click Start Rehearsal instead.
+
 SOFTWARE REHEARSAL (FICTIONAL DATA; NO PHYSICAL HARDWARE)
 1. Click Start Rehearsal. When the Resident website opens, sign in with the
    sample credentials shown in the launcher:
    resident@parcel-guardian.test / PracticeOnly-2026!
    The sample parcel PG-DEMO-001 and a simulated empty, locked box are ready.
-2. Click Rehearsal QR in the launcher to find the PNG cards. Click Open Courier.
+2. Click Open practice QR cards in the launcher. Click Open Courier.
    Use Upload a practice QR card to try 01-unregistered.png first, then
    02-registered.png. The first must be rejected. For the second, follow the
    simulation buttons for opening, presence and closing.
@@ -20,33 +24,47 @@ SOFTWARE REHEARSAL (FICTIONAL DATA; NO PHYSICAL HARDWARE)
    never opens a COM port, actuates the door or sends Telegram messages.
 
 
-LIVE BOX: FIRST-TIME PREPARATION
-1. Leave the lock's 12 V disconnected for firmware and range checks. Close the
-   old QR demo and Arduino Serial Monitor. Attach both boards by USB.
-2. Upload only hardware\Parcel_Guardian_DevKit\Parcel_Guardian_DevKit.ino
-   in Arduino IDE. Board: DOIT ESP32 DEVKIT V1; select the CP210x DevKit COM port.
-   Do not flash the CH340 ESP32-CAM. Do not reconnect 12 V yet.
-3. Confirm the box is empty, close the door, then click Check USB / distances.
-   The launcher records 24 closed readings. Click Save empty reference to
-   use those readings. Record a new reference after changing the sensor or box.
+LIVE BOX: USE THE EXISTING FIRMWARE ON A WINDOWS COMPUTER
+1. Follow the Windows software setup in README.md on the computer that will
+   sit beside the box. For campus use, connect that computer to school Wi-Fi
+   and complete the school sign-in there. Both boards communicate over USB.
+2. Keep the lock's 12 V disconnected during the USB and range checks. Close any
+   old QR demo or Arduino Serial Monitor. Plug both USB data cables into the
+   computer and open Parcel Guardian.cmd. The tested boards already have the
+   required firmware. Start Live Box checks the current USB connections.
+3. For first-time setup or after moving the sensor or box, empty the box and
+   close its door. In Tools, click Check USB and distance, then Save empty box
+   reading to store the 24 closed readings on this computer.
 4. Place a test parcel beneath the sensor during a trial. An echo consistently
    closer than the empty reference confirms presence. An unfamiliar or
    ambiguous echo leaves the state unconfirmed. Test the parcel placement
    before relying on the prototype for a delivery.
 
+The Windows computer stays connected while the box is in use.
+
+BOX-OWNER ACCESS WHEN THE CAMERA IS UNAVAILABLE
+1. Connect the lock board by USB and click Start Live Box. When its check
+   passes, the local Resident website can open even if the camera fails.
+2. Sign in as the box owner. On Home, find Guardian Box and click
+   Unlock box for 5 seconds. The lock board must report a closed, ready
+   box and there must be no active delivery or collection.
+3. Reconnect the camera, then click Stop Demo followed by Start Live Box
+   to restore Courier QR delivery and phone sharing.
+
 LIVE PRESENTATION
-1. When powered testing is ready and you are at the box, start after a clean
-   USB check and click Start Live Box. Check that the box reports ready. The
+1. When powered testing is ready and you are at the box, click Start Live Box.
+   When Resident opens, check that the box reports ready. The
    current PG1 firmware has no fixed software countdown.
-2. In Resident, register a fresh fictional identifier for the demo. In the
-   launcher, enter the same ID and click Make QR cards. This does not register
-   any parcel. PG-DEMO-UNKNOWN must not be registered. Use a fresh tracking
-   number on a repeat run; old parcel IDs cannot be reused.
-3. Click Open Courier and Start Camera. The Courier page shows the box's
-   delivery progress from QR approval through completion.
-   Scan 01-unregistered first: no new unlock. Show 02-registered next: open
-   during the five-second pulse, place the parcel beneath the sensor, then
-   close. Holding the door open for ten seconds triggers the buzzer.
+2. In Resident, register a fresh fictional tracking number. Use a fresh
+   tracking number on each repeat run; old parcel IDs cannot be reused.
+3. Open Courier on the phone. Try an unregistered number and confirm that the
+   page explains why it cannot issue a QR. Enter the registered number
+   manually or read one line with the phone camera and check the filled text.
+   Tap Show delivery QR. The launcher starts the box camera automatically.
+   Present the QR on the phone to the box camera. When the page says
+   Open the box now, lift the door during the five-second pulse, deposit
+   beneath the sensor, then close. Holding the door open for ten seconds
+   triggers the buzzer. Wait for Delivery complete in Courier.
 4. Wait for READY_FOR_COLLECTION and follow the installed lock's required
    interval between powered pulses. Use the owning Resident account to start
    pickup. Open, take the parcel, close, wait for the sensor check, then
@@ -54,6 +72,32 @@ LIVE PRESENTATION
 5. Click Stop Demo and check that the door is closed. Record a complete
    successful end-to-end run as presentation backup; do not use real addresses,
    passwords or personal participant data in that recording.
+
+WHERE THE DELIVERY QR COMES FROM
+  The Courier enters the same tracking number registered by the Resident.
+  The website issues a single-use QR valid for two minutes and shows it on
+  the phone. The box camera reads the QR and the backend checks parcel and
+  box eligibility before granting access. The phone camera reads printed
+  tracking text locally to fill the form. Use HTTPS for live phone camera
+  permission, or enter the number by hand.
+
+SHARE THE LIVE WEBSITE WITH TESTERS
+1. On the computer attached to the box, install and sign in to Tailscale and
+   complete its one-time Funnel setup if prompted. Testers use their browser.
+2. Click Start Live Box and wait for the website to open. Click Share invitation.
+   From a terminal, Parcel Guardian.cmd --live-share runs the same USB check,
+   then starts Live Box and HTTPS sharing after the boards are verified.
+3. When Invitation ready appears, click Copy invitation link. Send that
+   link to your testers. It stays the same on this computer while its
+   Tailscale DNS name and local invitation file are kept. They can open it from
+   mobile data or any Wi-Fi. Use Courier in the Resident header, or Courier
+   delivery on the sign-in page. Use Resident to switch back in the same
+   browser session. The box camera verifies the physical QR at the box.
+4. Keep the computer awake and connected to the internet. Click Stop sharing
+   or Stop Demo when finished. The invitation works again when
+   sharing restarts. Keep the invitation within the test group.
+5. Sign in as the box owner on the Windows computer. The shared website is
+   available to Resident and Courier testers.
 
 BOX OWNER CONTROLS
   On the computer connected to the box, run Set-Guardian-Owner.cmd and enter
@@ -67,14 +111,15 @@ BOX OWNER CONTROLS
 WHERE IS THE DATABASE?
   Live: backend\dev.db by default (or the local SQLite file set in backend\.env).
   Rehearsal: under .guardian-local\rehearsals; each run has its own SQLite.
-  Click Show database file to select the active database in File Explorer.
+  In Tools, click Show database file to select the active database in File Explorer.
   Click View parcel records to open a read-only SQLite preview. Use the Resident website to manage parcels. Don't edit a live SQLite file
   or its sidecar files while the demo is running.
 
 IF THE WINDOW REPORTS A PROBLEM
-  "LEGACY": the DevKit is still on the old sketch. Use preparation step 2.
+  "LEGACY": check that the USB cable leads to the tested PG1 DevKit. Live Box
+  requires PG1. Stop here if the expected board is still reported as LEGACY.
   Port in use: close previous demo windows / Arduino Serial Monitor yourself.
-  Build missing: click Build web app. First-time dependencies are in README.md.
+  Build missing: open Tools and click Build website. First-time dependencies are in README.md.
   To use the controls again later, reopen Parcel Guardian.cmd.
 
 

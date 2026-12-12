@@ -1,10 +1,12 @@
+import { privateTelegramId } from "../notifications/telegram.js";
 import { createHash, randomBytes } from "node:crypto";
 import type { Request, RequestHandler } from "express";
 import type { PrismaClient } from "../generated/prisma/client.js";
 import { sendApiError } from "../http/errors.js";
 
 export const RESIDENT_SESSION_COOKIE = "resident_session";
-export const RESIDENT_SESSION_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+export const RESIDENT_SESSION_TTL_MS = 8 * 60 * 60 * 1000;
+export const REMEMBERED_RESIDENT_SESSION_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 
 export function secureCookiesByDefault(nodeEnvironment: string | undefined): boolean {
   return nodeEnvironment !== "development" && nodeEnvironment !== "test";
@@ -28,15 +30,20 @@ export function residentSessionCookie(
   expiresAt: Date,
   secure: boolean,
   currentTime = new Date(),
+  rememberMe = false,
 ): string {
   const attributes = [
     `${RESIDENT_SESSION_COOKIE}=${token}`,
-    `Expires=${expiresAt.toUTCString()}`,
-    `Max-Age=${Math.max(0, Math.floor((expiresAt.getTime() - currentTime.getTime()) / 1000))}`,
     "Path=/",
     "HttpOnly",
     "SameSite=Lax",
   ];
+  if (rememberMe) {
+    attributes.push(
+      `Expires=${expiresAt.toUTCString()}`,
+      `Max-Age=${Math.max(0, Math.floor((expiresAt.getTime() - currentTime.getTime()) / 1000))}`,
+    );
+  }
   if (secure) attributes.push("Secure");
   return attributes.join("; ");
 }
@@ -86,7 +93,7 @@ export function requireResident(
       return;
     }
 
-    response.locals.resident = session.resident;
+    response.locals.resident = { ...session.resident, telegramChatId: privateTelegramId(session.resident.telegramChatId) };
     response.locals.residentId = session.residentId;
     response.locals.residentSessionId = session.id;
     next();

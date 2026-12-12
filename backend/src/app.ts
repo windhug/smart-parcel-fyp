@@ -14,12 +14,16 @@ import { createNotificationRouter } from "./routes/notificationRoutes.js";
 import { createParcelRouter } from "./routes/parcelRoutes.js";
 import { createProfileRouter } from "./routes/profileRoutes.js";
 import { createCourierRouter } from "./routes/courierRoutes.js";
+import { createTrackingPhotoRouter } from "./routes/trackingPhotoRoutes.js";
 import { createCollectionRouter } from "./routes/collectionRoutes.js";
+import { TelegramLinks } from "./notifications/telegramLinks.js";
 import { TelegramBotApiSender, type TelegramSender } from "./notifications/telegram.js";
 import { DoorOpenMonitor } from "./phase3/DoorOpenMonitor.js";
+import { doorGuidance } from "./phase3/doorGuidance.js";
 import { assessBoxState } from "./phase3/boxState.js";
 import { createMockDeviceRouter } from "./routes/mockDeviceRoutes.js";
-import { createBoxOwnerRouter } from "./routes/boxOwnerRoutes.js";
+import { createBoxOwnerControls } from "./routes/boxOwnerRoutes.js";
+import { createDeliveryQrRegistry } from "./routes/deliveryQr.js";
 
 export type AppDependencies = {
   database?: PrismaClient;
@@ -33,8 +37,11 @@ export type AppDependencies = {
   doorOpenTimeoutMs?: number;
   deviceStateFreshnessMs?: number;
   telegramSender?: TelegramSender;
+  telegramLinks?: TelegramLinks;
   passwordResetDelivery?: PasswordResetDelivery;
   boxOwnerResidentId?: string;
+  requireDeliveryQr?: boolean;
+  courierCameraDisabled?: boolean;
 };
 
 function configuredPositiveInteger(value: number | undefined, envName: string, defaultValue: number): number {
@@ -102,27 +109,56 @@ export function createApp(dependencies: AppDependencies = {}): Express {
   });
 
   const passwordResetDelivery = dependencies.passwordResetDelivery ?? configuredPasswordResetDelivery(process.env);
+  const deliveryQr = createDeliveryQrRegistry(now);
   app.use("/api/auth", createAuthRouter({ database, now, secureCookie, passwordResetDelivery }));
+  if (rawDeviceAdapter.source === "DEVICE" && dependencies.webRoot) {
+    app.use("/api/courier", createTrackingPhotoRouter(dependencies.webRoot));
+  }
+  if (dependencies.courierCameraDisabled) {
+    app.use("/api/courier", (_request, response) => {
+      sendApiError(response, 503, "BOX_CAMERA_UNAVAILABLE", "The box camera is unavailable. Ask the box owner to reconnect it before retrying delivery.");
+    });
+  }
   app.use("/api/courier", createCourierRouter({
     database, deviceAdapter, mockDeviceAdapter, telegramSender, now, accessSessionTtlMs, allowMockDeviceEvents,
+    requireDeliveryQr: dependencies.requireDeliveryQr ?? false,
+    doorOpenTimeoutMs,
     checkDoorTimeout: () => doorOpenMonitor.checkOnce(),
-  }));
+  }, deliveryQr));
   app.use("/api", requireResident(database, now, secureCookie));
-  app.use("/api/box-owner", createBoxOwnerRouter(database, deviceAdapter, now, dependencies.boxOwnerResidentId ?? process.env.GUARDIAN_BOX_OWNER_ID));
+  const boxOwner = createBoxOwnerControls(database, deviceAdapter, now, deliveryQr, dependencies.boxOwnerResidentId ?? process.env.GUARDIAN_BOX_OWNER_ID);
+  app.use("/api/box-owner", boxOwner.router);
+  app.delete("/api/parcels/:parcelId", (request, response) => boxOwner.deleteOwnParcel(request.params.parcelId, response));
   app.use("/api", createCollectionRouter({
     database, deviceAdapter, mockDeviceAdapter, telegramSender, now, accessSessionTtlMs, allowMockDeviceEvents,
     checkDoorTimeout: () => doorOpenMonitor.checkOnce(),
   }));
   app.use("/api/mock-device", createMockDeviceRouter(database, deviceAdapter, mockDeviceAdapter, allowMockDeviceEvents, now));
-  app.use("/api/profile", createProfileRouter(database));
+  const telegramLinks = dependencies.telegramLinks ?? (process.env.TELEGRAM_BOT_TOKEN && !dependencies.rehearsalId
+    ? new TelegramLinks(process.env.TELEGRAM_BOT_TOKEN, now) : undefined);
+  app.use("/api/profile", createProfileRouter(database, telegramSender, telegramLinks));
   app.use("/api/parcels", createParcelRouter(database, now));
   app.use("/api/notifications", createNotificationRouter(database, now));
   app.get("/api/device-state", async (_request, response) => {
     try {
       const snapshot = await deviceAdapter.readState();
       const lastKnown = await deviceAdapter.readLastKnownState();
+        let boxAvailability = assessBoxState(snapshot, false);
+        if (snapshot.source === "DEVICE" && boxAvailability.available) {
+          const waiting = await database.parcel.findFirst({
+            where: { archivedAt: null, status: "READY_FOR_COLLECTION" }, select: { residentId: true },
+          });
+          const active = await database.accessSession.findFirst({
+            where: { status: "ACTIVE" }, select: { id: true },
+          });
+          const reason = dependencies.courierCameraDisabled ? "Deliveries are paused. Reconnect the box camera and restart Live Box."
+            : active || snapshot.unlockReady === false ? "Please wait until the current box operation finishes."
+            : waiting?.residentId === response.locals.residentId ? "The box looks empty. If you took your parcel, open it in Parcels and confirm pickup."
+            : waiting ? "A previous pickup is still waiting for confirmation." : null;
+          if (reason) boxAvailability = { available: false, state: "UNAVAILABLE", reason };
+        }
       response.status(200).json({
-        deviceState: snapshot,
+        deviceState: { ...snapshot, doorGuide: doorGuidance(snapshot, now(), doorOpenTimeoutMs) },
         lastKnownDeviceState: lastKnown ? {
           source: lastKnown.source,
           connectionStatus: lastKnown.connectionStatus,
@@ -135,7 +171,7 @@ export function createApp(dependencies: AppDependencies = {}): Express {
           freshness: "STALE",
           errorCode: null,
         } : null,
-        boxAvailability: assessBoxState(snapshot, false),
+          boxAvailability,
         mockControlsEnabled: allowMockDeviceEvents && mockDeviceAdapter !== null,
       });
     } catch {

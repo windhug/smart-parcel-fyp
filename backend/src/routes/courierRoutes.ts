@@ -1,12 +1,14 @@
 import { randomBytes } from "node:crypto";
 import { Router, type Response } from "express";
 import multer from "multer";
+import QRCode from "qrcode";
 import { ParcelStatus, type PrismaClient } from "../generated/prisma/client.js";
 import { hasCurrentDeviceState, hasFreshCommandReadback, type DeviceAdapter } from "../device/DeviceAdapter.js";
 import { MockDeviceAdapter } from "../device/MockDeviceAdapter.js";
 import { isUniqueConstraintError, sendApiError } from "../http/errors.js";
 import { dispatchTelegramAlert, type TelegramSender } from "../notifications/telegram.js";
 import { assessBoxState, hasKnownOpenSessionState } from "../phase3/boxState.js";
+import { boxUnlockMs, doorGuidance } from "../phase3/doorGuidance.js";
 import {
   executeDeviceCommand,
   expireAccessSessions,
@@ -15,6 +17,7 @@ import {
   recordAccessAudit,
 } from "../phase3/accessSession.js";
 import { decodeQrFromImageBuffer } from "../qr/qrDecoder.js";
+import { createDeliveryQrRegistry } from "./deliveryQr.js";
 
 type MockEvent = "DOOR_OPEN" | "PARCEL_PRESENT" | "PARCEL_REMOVED" | "DOOR_CLOSED";
 
@@ -27,8 +30,8 @@ type QrMetadata = {
 type LiveDeliveryGrant = { sessionId: string; grantedAt: number };
 type LiveDeliveryDisplay = (LiveDeliveryGrant & { finishedAt?: number }) |
   { rejectedAt: number; stage: "REJECTED" | "INCOMPLETE" };
+type LiveDeliveryStage = "SCAN" | "REJECTED" | "OPEN" | "DEPOSIT" | "CHECKING" | "RELOCKING" | "OPEN_TIMEOUT" | "COMPLETE" | "INCOMPLETE";
 const liveResultDisplayMs = 20_000;
-const liveUnlockPulseMs = 5_000;
 
 export type CourierRouteOptions = {
   database: PrismaClient;
@@ -38,6 +41,8 @@ export type CourierRouteOptions = {
   now: () => Date;
   accessSessionTtlMs: number;
   allowMockDeviceEvents: boolean;
+  requireDeliveryQr?: boolean;
+  doorOpenTimeoutMs?: number;
   checkDoorTimeout: () => Promise<void>;
 };
 
@@ -132,7 +137,7 @@ async function executeCourierDeliveryVerification(
   const { database, deviceAdapter, telegramSender, now, accessSessionTtlMs } = options;
 
   await expireAccessSessions(database, now(), deviceAdapter);
-  const parcel = await database.parcel.findUnique({ where: { trackingNumber } });
+  const parcel = await database.parcel.findUnique({ where: { trackingNumber, archivedAt: null } });
   if (!parcel) {
     await recordAccessAudit(database, {
       eventType: "DELIVERY_VERIFICATION_REJECTED",
@@ -161,7 +166,7 @@ async function executeCourierDeliveryVerification(
     return;
   }
   const parcelWaitingForCollection = await database.parcel.findFirst({
-    where: { status: ParcelStatus.READY_FOR_COLLECTION },
+    where: { status: ParcelStatus.READY_FOR_COLLECTION, archivedAt: null },
     select: { id: true },
   });
   if (parcelWaitingForCollection) {
@@ -243,11 +248,11 @@ async function executeCourierDeliveryVerification(
   let session;
   try {
     session = await database.$transaction(async (transaction) => {
-      const currentParcel = await transaction.parcel.findUnique({ where: { id: parcel.id } });
+      const currentParcel = await transaction.parcel.findUnique({ where: { id: parcel.id, archivedAt: null } });
       if (!currentParcel || (currentParcel.status !== ParcelStatus.PENDING && currentParcel.status !== ParcelStatus.VERIFIED)) {
         throw new Error("PARCEL_NOT_ELIGIBLE");
       }
-      const waitingForCollection = await transaction.parcel.findFirst({ where: { status: ParcelStatus.READY_FOR_COLLECTION }, select: { id: true } });
+      const waitingForCollection = await transaction.parcel.findFirst({ where: { status: ParcelStatus.READY_FOR_COLLECTION, archivedAt: null }, select: { id: true } });
       if (waitingForCollection) throw new Error("BOX_AWAITING_COLLECTION");
       const activeSession = await transaction.accessSession.findFirst({ where: { status: "ACTIVE" }, select: { id: true } });
       if (activeSession) throw new Error("ACCESS_SESSION_ACTIVE");
@@ -369,7 +374,7 @@ async function executeCourierDeliveryVerification(
   return { sessionId: session.id, grantedAt: (unlock.acknowledgedAt ?? now()).getTime() };
 }
 
-export function createCourierRouter(options: CourierRouteOptions): Router {
+export function createCourierRouter(options: CourierRouteOptions, deliveryQr = createDeliveryQrRegistry(options.now)): Router {
   const {
     database,
     deviceAdapter,
@@ -381,12 +386,38 @@ export function createCourierRouter(options: CourierRouteOptions): Router {
   } = options;
   const router = Router();
   let liveDisplay: LiveDeliveryDisplay | null = null;
+  const live = deviceAdapter.source === "DEVICE";
+  const requireDeliveryQr = live && options.requireDeliveryQr === true;
+
+  async function grantStage(display: LiveDeliveryGrant & { finishedAt?: number }, persistResult = false): Promise<LiveDeliveryStage> {
+    const time = now().getTime();
+    const session = await database.accessSession.findUnique({ where: { id: display.sessionId }, select: {
+      status: true, expiresAt: true, completedAt: true, doorOpenedAt: true, doorClosedAt: true, failureReason: true,
+    } });
+    if (!session) return persistResult ? "INCOMPLETE" : "SCAN";
+    if (session.status === "ACTIVE" && session.expiresAt.getTime() > time) {
+      if (session.doorClosedAt) return "CHECKING";
+      if (session.doorOpenedAt) {
+        const snapshot = await deviceAdapter.readState();
+        return snapshot.doorState === "CLOSED" && snapshot.doorLockCurrent ? "CHECKING" : "DEPOSIT";
+      }
+      return time - display.grantedAt < boxUnlockMs ? "OPEN" : "RELOCKING";
+    }
+    display.finishedAt ??= session.completedAt?.getTime() ?? time;
+    if (!persistResult && time - display.finishedAt >= liveResultDisplayMs) return "SCAN";
+    if (session.failureReason === "OPEN_WINDOW_EXPIRED") return "OPEN_TIMEOUT";
+    return session.status === "COMPLETED" ? "COMPLETE" : "INCOMPLETE";
+  }
   const upload = multer({
     storage: multer.memoryStorage(),
     limits: { fileSize: 10 * 1024 * 1024 },
   });
 
   router.post("/verify", async (request, response) => {
+    if (requireDeliveryQr) {
+      sendApiError(response, 400, "DELIVERY_QR_REQUIRED", "Create a delivery QR and show it to the box camera.");
+      return;
+    }
     const body: unknown = request.body;
     let trackingNumber = isRecord(body) && typeof body.trackingNumber === "string" ? body.trackingNumber.trim() : "";
     let qrMeta: QrMetadata | undefined;
@@ -456,19 +487,105 @@ export function createCourierRouter(options: CourierRouteOptions): Router {
       return;
     }
 
-    const session = await database.accessSession.findUnique({ where: { id: display.sessionId }, select: {
-      status: true, expiresAt: true, completedAt: true, doorOpenedAt: true, doorClosedAt: true,
-    } });
-    if (!session) { response.json({ stage: "SCAN" }); return; }
-    if (session.status === "ACTIVE" && session.expiresAt.getTime() > time) {
-      if (session.doorClosedAt) response.json({ stage: "CHECKING" });
-      else if (session.doorOpenedAt) response.json({ stage: "DEPOSIT" });
-      else response.json({ stage: time - display.grantedAt < liveUnlockPulseMs ? "OPEN" : "INCOMPLETE" });
+    response.json({ stage: await grantStage(display) });
+  });
+
+  router.post("/delivery-qr", async (request, response) => {
+    if (!requireDeliveryQr) { sendApiError(response, 409, "PHYSICAL_MODE_REQUIRED", "Start Live Box to create a delivery QR."); return; }
+    const trackingNumber = isRecord(request.body) && typeof request.body.trackingNumber === "string" ? request.body.trackingNumber.trim() : "";
+    if (!trackingNumber || trackingNumber.length > 128) { sendApiError(response, 400, "INVALID_IDENTIFIER", "Enter a valid tracking number."); return; }
+    if (!deliveryQr.allowRequest()) { sendApiError(response, 429, "QR_RATE_LIMITED", "Wait one minute before requesting another delivery QR."); return; }
+    const qrRevision = deliveryQr.revision;
+    const parcel = await database.parcel.findUnique({ where: { trackingNumber, archivedAt: null }, select: { status: true } });
+    if (!parcel || (parcel.status !== ParcelStatus.PENDING && parcel.status !== ParcelStatus.VERIFIED)) {
+      sendApiError(response, 404, "PARCEL_NOT_FOUND", "Ask the Resident to check the registered tracking number and parcel status.");
       return;
     }
-    display.finishedAt ??= session.completedAt?.getTime() ?? time;
-    const stage = session.status === "COMPLETED" ? "COMPLETE" : "INCOMPLETE";
-    response.json({ stage: time - display.finishedAt < liveResultDisplayMs ? stage : "SCAN" });
+    const snapshot = await deviceAdapter.readState();
+    const box = assessBoxState(snapshot, false);
+    if (!box.available || snapshot.unlockReady === false) {
+      if (snapshot.connectionStatus === "DISCONNECTED") {
+        sendApiError(response, 503, "BOX_DISCONNECTED", "The box is disconnected from the PC. Ask the box owner to reconnect it.");
+      } else if (snapshot.doorState === "OPEN" && snapshot.freshness !== "STALE") {
+        sendApiError(response, 409, "BOX_LID_OPEN", "The door is still open. Close it and try again.");
+      } else if (box.state === "OCCUPIED") {
+        sendApiError(response, 409, "BOX_OCCUPIED", "The box still detects a parcel inside.");
+      } else if (box.state === "UNKNOWN" && snapshot.connectionStatus === "CONNECTED" &&
+          snapshot.freshness !== "STALE" && snapshot.doorState === "CLOSED" && snapshot.parcelPresent === null) {
+        sendApiError(response, 503, "BOX_CONTENTS_UNKNOWN", "The door is closed, but the box is still checking whether it’s empty.");
+      } else if (box.state === "UNKNOWN") {
+        sendApiError(response, 503, "BOX_STATE_UNKNOWN", "The box has not sent a recent status update.");
+      } else if (box.available) {
+        sendApiError(response, 409, "BOX_NOT_READY", "The box is closed. Wait a moment for the lock to be ready.");
+      } else {
+        sendApiError(response, 409, "BOX_UNAVAILABLE", "The box hasn’t confirmed that its door is closed and locked.");
+      }
+      return;
+    }
+    const [occupiedRecord, activeSession] = await Promise.all([
+      database.parcel.findFirst({ where: { status: ParcelStatus.READY_FOR_COLLECTION, archivedAt: null }, select: { id: true } }),
+      database.accessSession.findFirst({ where: { status: "ACTIVE", expiresAt: { gt: now() } }, select: { id: true } }),
+    ]);
+    if (occupiedRecord) { sendApiError(response, 409, "BOX_AWAITING_COLLECTION", "The last pickup hasn’t been confirmed. Ask the resident to finish pickup in Parcels before you try again."); return; }
+    if (activeSession) { sendApiError(response, 409, "ACCESS_SESSION_ACTIVE", "Wait for the current access session to end."); return; }
+    const requestId = isRecord(request.body) ? request.body.requestId : undefined;
+    if (requestId !== undefined && (typeof requestId !== "string" || !/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i.test(requestId))) {
+      sendApiError(response, 400, "INVALID_QR_REQUEST", "Refresh the page and try again.");
+      return;
+    }
+    const issued = deliveryQr.issue(trackingNumber, qrRevision, requestId);
+    if (!issued) { sendApiError(response, 409, "DELIVERY_QR_ACTIVE", "A delivery QR is already being used at this box."); return; }
+    try {
+      const image = await QRCode.toDataURL(issued.payload, { width: 480, margin: 4, errorCorrectionLevel: "M" });
+      if (deliveryQr.get(issued.ticket.id)?.state !== "WAITING") {
+        sendApiError(response, 409, "DELIVERY_QR_GONE", "This QR is no longer available. Check the delivery status.");
+        return;
+      }
+      response.set("Cache-Control", "no-store").status(201).json({
+        id: issued.ticket.id, expiresAt: new Date(issued.ticket.expiresAt).toISOString(), image,
+      });
+    } catch (error) {
+      if (issued.ticket.state === "WAITING") issued.ticket.state = "CANCELLED";
+      throw error;
+    }
+  });
+
+  router.get("/delivery-qr/:id", async (request, response) => {
+    const ticket = deliveryQr.get(request.params.id);
+    if (!ticket) { sendApiError(response, 404, "DELIVERY_QR_GONE", "Create a new delivery QR."); return; }
+    const stage = ticket.sessionId && ticket.grantedAt !== undefined
+      ? await grantStage({ sessionId: ticket.sessionId, grantedAt: ticket.grantedAt }, true) : undefined;
+    const snapshot = stage && stage !== "COMPLETE" && options.doorOpenTimeoutMs !== undefined
+      ? await deviceAdapter.readState() : null;
+    const checked = now();
+    const doorGuide = snapshot && options.doorOpenTimeoutMs !== undefined
+      ? doorGuidance(snapshot, checked, options.doorOpenTimeoutMs) : undefined;
+    const openingRemainingMs = stage === "OPEN" && ticket.grantedAt !== undefined
+      ? Math.max(0, boxUnlockMs - (checked.getTime() - ticket.grantedAt)) : undefined;
+    response.set("Cache-Control", "no-store").json({
+      state: ticket.state, cameraReady: ticket.cameraReady, stage, errorCode: ticket.errorCode,
+      doorGuide, openingRemainingMs,
+    });
+  });
+
+  router.post("/delivery-qr/:id/cancel", (request, response) => {
+    const ticket = deliveryQr.get(request.params.id);
+    if (ticket?.state === "VERIFYING") { sendApiError(response, 409, "DELIVERY_QR_VERIFYING", "The box is checking this QR. Wait for the result."); return; }
+    if (ticket?.state === "ACCEPTED") { sendApiError(response, 409, "DELIVERY_QR_ACCEPTED", "The QR was already accepted. Check the delivery progress."); return; }
+    if (ticket?.state === "WAITING") ticket.state = "CANCELLED";
+    response.sendStatus(204);
+  });
+
+  router.get("/camera-demand", (_request, response) => {
+    const ticket = deliveryQr.active();
+    response.set("Cache-Control", "no-store").json({ id: ticket?.id ?? null });
+  });
+
+  router.post("/camera-ready", (request, response) => {
+    const id = isRecord(request.body) && typeof request.body.id === "string" ? request.body.id : "";
+    const ticket = deliveryQr.get(id);
+    if (ticket?.state === "WAITING") ticket.cameraReady = true;
+    response.sendStatus(204);
   });
 
   router.post("/verify-qr", upload.any(), async (request, response) => {
@@ -539,11 +656,31 @@ export function createCourierRouter(options: CourierRouteOptions): Router {
       sendApiError(response, 400, "INVALID_IDENTIFIER", "Enter a valid parcel identifier.");
       return;
     }
-    const grant = await executeCourierDeliveryVerification(options, decodeResult.trackingNumber, response, {
-      qrDecoded: true,
-      format: decodeResult.format,
-      rawPayload: decodeResult.rawPayload,
-    });
+    const fromCamera = request.header("x-guardian-camera") === "1";
+    if (requireDeliveryQr && !fromCamera) {
+      sendApiError(response, 403, "CAMERA_REQUIRED", "Only the box camera can verify this delivery QR.");
+      return;
+    }
+    const ticket = requireDeliveryQr ? deliveryQr.claim(decodeResult.rawPayload.trim()) : undefined;
+    if (requireDeliveryQr && !ticket) {
+      sendApiError(response, 409, "DELIVERY_QR_INVALID", "This delivery QR is invalid, expired, or has already been used.");
+      return;
+    }
+    let grant: LiveDeliveryGrant | undefined;
+    try {
+      grant = await executeCourierDeliveryVerification(options, ticket?.trackingNumber ?? decodeResult.trackingNumber, response, {
+        qrDecoded: true,
+        format: decodeResult.format,
+        rawPayload: ticket ? "website-delivery-qr" : decodeResult.rawPayload,
+      });
+    } finally {
+      if (ticket) {
+        ticket.state = grant ? "ACCEPTED" : "REJECTED";
+        ticket.sessionId = grant?.sessionId;
+        ticket.grantedAt = grant?.grantedAt;
+        if (!grant) ticket.errorCode = response.statusCode >= 500 || !response.headersSent ? "BOX_CONFIRMATION_FAILED" : "DELIVERY_REJECTED";
+      }
+    }
     if (deviceAdapter.source === "DEVICE" && request.header("x-guardian-camera") === "1") {
       // The shared box display carries progress only. Session tokens stay with the requesting client.
       if (grant) liveDisplay = grant;

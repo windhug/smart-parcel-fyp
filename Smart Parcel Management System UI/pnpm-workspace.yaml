@@ -1,0 +1,6 @@
+packages:
+  - .
+
+# The pinned OCR package's postinstall only displays a funding notice.
+allowBuilds:
+  tesseract.js: false

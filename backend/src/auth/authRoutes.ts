@@ -1,3 +1,4 @@
+import { privateTelegramId } from "../notifications/telegram.js";
 import { randomBytes } from "node:crypto";
 import bcrypt from "bcryptjs";
 import { Router } from "express";
@@ -8,6 +9,7 @@ import {
   clearResidentSessionCookie,
   hashSessionToken,
   readResidentSessionToken,
+  REMEMBERED_RESIDENT_SESSION_TTL_MS,
   requireResident,
   RESIDENT_SESSION_TTL_MS,
   residentSessionCookie,
@@ -46,7 +48,7 @@ function publicResident(resident: {
     id: resident.id,
     email: resident.email,
     fullName: resident.fullName,
-    telegramChatId: resident.telegramChatId ?? null,
+    telegramChatId: privateTelegramId(resident.telegramChatId),
     createdAt: resident.createdAt,
   };
 }
@@ -137,7 +139,8 @@ export function createAuthRouter(options: AuthRouteOptions): Router {
 
     const currentTime = now();
     const rawToken = randomBytes(32).toString("base64url");
-    const expiresAt = new Date(currentTime.getTime() + RESIDENT_SESSION_TTL_MS);
+    const rememberMe = body.rememberMe === true;
+    const expiresAt = new Date(currentTime.getTime() + (rememberMe ? REMEMBERED_RESIDENT_SESSION_TTL_MS : RESIDENT_SESSION_TTL_MS));
     const sessionCreated = await database.$transaction(async (transaction) => {
       const current = await transaction.resident.findFirst({ where: { id: resident.id, passwordHash: resident.passwordHash }, select: { id: true } });
       if (!current) return false;
@@ -162,7 +165,7 @@ export function createAuthRouter(options: AuthRouteOptions): Router {
       return;
     }
 
-    response.setHeader("Set-Cookie", residentSessionCookie(rawToken, expiresAt, secureCookie, currentTime));
+    response.setHeader("Set-Cookie", residentSessionCookie(rawToken, expiresAt, secureCookie, currentTime, rememberMe));
     response.status(200).json({ resident: publicResident(resident) });
   });
 

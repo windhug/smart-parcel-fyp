@@ -34,7 +34,11 @@ const telegramSender = new TelegramBotApiSender(process.env.TELEGRAM_BOT_TOKEN);
 const rehearsalId = process.env.GUARDIAN_LAUNCHED === "1" && host === "127.0.0.1" && webRoot &&
   !hardwareEnabled && process.env.ENABLE_MOCK_DEVICE_EVENTS === "true" &&
   /^[a-f0-9]{32}$/.test(process.env.GUARDIAN_REHEARSAL_ID ?? "") ? process.env.GUARDIAN_REHEARSAL_ID : undefined;
-const app = createApp({ deviceAdapter: hardware?.adapter, webRoot, rehearsalId, telegramSender, doorOpenTimeoutMs: hardware ? 10_000 : undefined });
+const app = createApp({
+  deviceAdapter: hardware?.adapter, webRoot, rehearsalId, telegramSender,
+  courierCameraDisabled: hardwareEnabled && process.env.GUARDIAN_COURIER_CAMERA_DISABLED === "1",
+  requireDeliveryQr: hardwareEnabled, doorOpenTimeoutMs: hardware ? 10_000 : undefined,
+});
 const hardwareMonitor = hardware ? new GuardianWorkflowMonitor(prisma, hardware.adapter, telegramSender) : null;
 const monitorIntervalMs = Number(process.env.DEVICE_MONITOR_INTERVAL_MS ?? 1_000);
 if (!Number.isSafeInteger(monitorIntervalMs) || monitorIntervalMs <= 0) {
