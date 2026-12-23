@@ -53,11 +53,10 @@ dist/
 /PROJECT_HANDOFF.md
 /PROJECT_PROGRESS.md
 /mackdown AI prompt.md
-/Smart Parcel Management System UI/AGENTS.md
-/Smart Parcel Management System UI/CLAUDE.md
-/Smart Parcel Management System UI/src/imports/pasted_text/
-/Smart Parcel Management System UI/.figma/make/*
-!/Smart Parcel Management System UI/.figma/make/site.json
+/frontend/AGENTS.md
+/frontend/CLAUDE.md
+/frontend/src/imports/pasted_text/
+/frontend/.figma/
 /hardware/reference/
 /hardware/HARDWARE_BUILD_HANDOFF.md
 /hardware/HARDWARE_PURCHASE_PLAN.md

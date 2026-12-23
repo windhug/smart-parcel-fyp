@@ -7,7 +7,7 @@ Add-Type -AssemblyName System.Net.Http
 
 $root = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..\..'))
 $backend = Join-Path $root 'backend'
-$webRoot = Join-Path $root 'Smart Parcel Management System UI\dist'
+$webRoot = Join-Path $root 'frontend\dist'
 $local = Join-Path $root '.guardian-local'
 if ($UiSmokeTest) {
     $local=Join-Path ([IO.Path]::GetTempPath()) ('guardian-ui-smoke-' + [guid]::NewGuid().ToString('N'))

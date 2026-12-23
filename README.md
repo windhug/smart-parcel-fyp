@@ -24,7 +24,7 @@ Run the following commands in order. Stop at the first error. Each application h
 Set-Location .\backend
 pnpm.cmd install --frozen-lockfile
 pnpm.cmd exec prisma generate --config ./prisma7.config.ts
-Set-Location '..\Smart Parcel Management System UI'
+Set-Location '..\frontend'
 pnpm.cmd install --frozen-lockfile
 pnpm.cmd run build
 Set-Location ..
@@ -104,7 +104,7 @@ Keep credentials, local settings, photographs and database files outside Git. Th
 | Location | Contents |
 | --- | --- |
 | [backend](backend/README.md) | Express API, TypeScript, Prisma schema and migrations, QR validation, device adapters and Windows launcher scripts |
-| [Smart Parcel Management System UI](Smart%20Parcel%20Management%20System%20UI/) | React, Vite, Tailwind CSS, OCR and browser checks |
+| [frontend](frontend/) | React website for Residents and Couriers, shared components in `src/ui`, tracking number recognition and browser checks |
 | [hardware](hardware/) | ESP32-CAM and DevKit firmware, camera utilities and USB communication |
 | [tools](tools/) | Optional box owner and Telegram configuration |
 | [references](references/) | Original [requirements](references/PRD_Smart_Parcel_System_FINAL.md), [architecture](references/architecture_Smart_Parcel_System.md) and [interface design](references/design_Smart_Parcel_System.md). Use this README for current operating instructions. |
