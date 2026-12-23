@@ -4,7 +4,15 @@
 
 Parcel Guardian manages one delivery compartment. Residents register parcels, receive notifications and confirm collection. Couriers enter a tracking number without creating an account. The backend checks delivery eligibility and records each change of status.
 
-**To try the system without hardware, choose Start Rehearsal.** This mode uses a fresh SQLite database and a simulated box. Delivery and collection work without USB devices, a Telegram bot or a public link.
+[Install the software](#1-install-and-launch), then open **Parcel Guardian.cmd** in the project root. This is the only launcher.
+
+| What you want to do | Where to start |
+| --- | --- |
+| Try delivery and collection without hardware | [Start Rehearsal](#2-try-a-full-delivery-and-collection) with a fresh practice database. No Telegram account or USB devices are needed. |
+| Operate the physical box | [Set up Live Box](#3-live-box-setup-optional) on the PC connected by USB. |
+| Set up notifications | [Telegram setup](#telegram-setup) is optional and only available in Live Box. |
+
+The two files in the **tools** folder are for the box owner. They are optional setup utilities. Residents and Couriers use the website.
 
 ## 1. Install and launch
 
@@ -36,10 +44,10 @@ The launcher runs the TypeScript API locally and serves the built website. SQLit
 ## 2. Try a full delivery and collection
 
 1. Click **Start Rehearsal**. Keep the control panel open. Sign in to Resident using the sample credentials displayed there. Find parcel `PG-DEMO-001` under **Parcels**.
-2. Click **Open practice QR cards**, then **Open Courier** in the control panel. Choose the practice QR upload option. Try `01-unregistered.png` to see a rejection, then `02-registered.png` to begin the simulated delivery.
+2. Click **Open practice QR cards**, then **Open Courier** in the control panel. Click **Choose practice QR card**. Try `01-unregistered.png` to see a rejection, then `02-registered.png` to begin the simulated delivery.
 3. Follow the simulated steps to open the door, place the parcel inside and close the door. Return to Resident and refresh. The parcel should be **Ready for collection**.
-4. Request collection as the same Resident. Simulate opening the door, removing the parcel and closing the door. Confirm collection in the dialogue. Check **Collected**, the status history and notifications.
-5. Stop practice in the control panel. Starting another rehearsal creates a new database under `.guardian-local/rehearsals/`. Previous practice accounts do not carry over.
+4. As the same Resident, open the parcel and choose **Unlock box for collection**. Follow the practice steps to open the door, remove the parcel and close the door. Select **Confirm collection**, then **Yes, confirm collection**. Check **Collected**, the status history and notifications.
+5. Click **Stop practice** in the control panel. Starting another rehearsal creates a new database under `.guardian-local/rehearsals/`. Previous practice accounts do not carry over.
 
 The status sequence is `PENDING → VERIFIED → READY_FOR_COLLECTION → COLLECTED`. Rehearsal demonstrates software behaviour. Its simulated door and sensor events cannot establish physical performance.
 
@@ -47,16 +55,18 @@ The status sequence is `PENDING → VERIFIED → READY_FOR_COLLECTION → COLLEC
 
 Live Box controls a physical lock. Use the configured prototype with its PG1 DevKit, ESP32-CAM and the Windows PC connected by USB. The repository contains firmware source. Running the website does not flash either board.
 
-For a **fresh installation** only, close the launcher and prepare the separate Live Box database from the project root. Check the database path before applying migrations to an existing installation.
+For a **fresh installation with the default database** only, close the launcher and run these commands from the project root. On Windows, create the empty SQLite file before applying migrations. The file creation step skips an existing file. If you use a custom `DATABASE_URL`, check its location and back up your data before migrating.
 
 ```powershell
 Set-Location .\backend
 if (!(Test-Path .env)) { Copy-Item .env.example .env }
+if (!(Test-Path -LiteralPath .\dev.db)) { New-Item -ItemType File -Path .\dev.db | Out-Null }
 pnpm.cmd exec prisma migrate deploy --config ./prisma7.config.ts
+pnpm.cmd exec prisma migrate status --config ./prisma7.config.ts
 Set-Location ..
 ```
 
-The default database is `backend/dev.db`. The launcher expects the live database to exist.
+Continue when Prisma reports **Database schema is up to date!** The default database is `backend/dev.db`. The launcher expects the live database to exist.
 
 ### Connect and calibrate the box
 
@@ -90,12 +100,32 @@ On a PC configured for local access, the panel hides **Owner sign-in** and displ
 
 If the camera fails its startup check, manual controls remain available with a responsive lock board. The owner can also sign in on the local Resident website and use **Home → Guardian Box → Unlock box for 5 seconds**. For deliveries and phone sharing, reconnect the camera, then stop and start Live Box.
 
-## Optional services
+## 4. Optional setup
 
-- **Box owner** — Run [tools/Set-Guardian-Owner.cmd](tools/Set-Guardian-Owner.cmd) for an existing Live Box Resident on the connected PC, then restart the launcher. Owner controls are local.
-- **Telegram** — Run [tools/Set-Guardian-Telegram.cmd](tools/Set-Guardian-Telegram.cmd) on the connected PC. Verify and save the bot, then restart Live Box. Each Resident links their own chat through **Profile → Connect Telegram**. Rehearsal disables Telegram.
+### Box owner
+
+Register a Resident account in Live Box first. On the PC connected to the box, open the extracted project folder in File Explorer. Open **tools** and double-click [Set-Guardian-Owner.cmd](tools/Set-Guardian-Owner.cmd). Enter that Resident's email address. Close and reopen the launcher, then start Live Box. The owner controls are local to this PC.
+
+### Telegram setup
+
+**Box owner — configure the bot once on the PC running Live Box**
+
+1. Create a dedicated bot with BotFather in Telegram. Keep its token private. The project reads updates directly, so the bot must be free of webhooks and other update readers.
+2. Open the extracted project in File Explorer. Open the **tools** folder and double-click [Set-Guardian-Telegram.cmd](tools/Set-Guardian-Telegram.cmd). Alternatively, run `& '.\tools\Set-Guardian-Telegram.cmd'` in PowerShell from the project root. Keep the entire extracted folder together. The **Tools** tab in the launcher is a separate menu.
+3. Paste the token into the masked field and choose **Check bot**. Verify the displayed bot name. Click **Save** followed by your bot's username on the same button. Choose **Close** after **Bot saved** appears.
+4. Restart Live Box from this project folder under the same Windows account. The encrypted setting is saved locally in `.guardian-local/telegram.dpapi`. Saving the bot sends no test message. Rehearsal disables Telegram.
+
+**Resident — link your own private chat**
+
+1. Sign in to the Live Box website. In **Profile**, save any pending changes, then choose **Connect Telegram**. Residents never need the bot token or a numeric chat ID.
+2. Choose **Open Telegram** or scan the pairing QR code on a phone. Tap **Start** in the bot's private chat. Return to the same browser session within five minutes.
+3. Check that the displayed Telegram account is yours. Choose **Connect and send test**. Check your private chat for the test message. Each Resident links their own account separately.
+4. If Telegram does not open, expand **Start button not working?** and choose **Copy command**. Send the complete line to the named bot in a private chat. Sending only `/start` cannot identify your session. Choose **Get a new link** if the link expires.
+
+### Phone sharing and email
+
+- **Phone sharing** — With Tailscale Funnel configured on the PC, choose **Share invitation**, wait for the address and select **Copy invitation link**. The same public address can serve practice or Live Box at different times. Share only with trusted testers and choose **Stop sharing** afterwards.
 - **Email password reset** — Configure `PUBLIC_APP_URL`, `RESEND_API_KEY` and `PASSWORD_RESET_FROM` privately for a verified sender. Email delivery needs a configured service.
-- **Phone sharing** — With Tailscale Funnel configured on the PC, choose **Share invitation** after the selected mode is ready. The same public address can serve practice or Live Box at different times. Share only with trusted testers and stop sharing afterwards.
 
 Keep credentials, local settings, photographs and database files outside Git. The practice login is fictional and is created only in Rehearsal.
 
@@ -109,7 +139,7 @@ Keep credentials, local settings, photographs and database files outside Git. Th
 | [tools](tools/) | Optional box owner and Telegram configuration |
 | [references](references/) | Original [requirements](references/PRD_Smart_Parcel_System_FINAL.md), [architecture](references/architecture_Smart_Parcel_System.md) and [interface design](references/design_Smart_Parcel_System.md). Use this README for current operating instructions. |
 
-The optional browser check in `checks/uatRecovery.cjs` requires a separate Playwright installation with Chromium in the frontend environment. The website and launcher run without Playwright.
+The optional browser check in `frontend/checks/uatRecovery.cjs` requires a separate Playwright installation with Chromium in the frontend environment. The website and launcher run without Playwright.
 
 ## Troubleshooting
 
@@ -120,3 +150,7 @@ The optional browser check in `checks/uatRecovery.cjs` requires a separate Playw
 | Website missing or outdated | Repeat the frontend build or use **Tools → Build website** after installing dependencies. |
 | Address in use | Close the previous launcher or development server using port 3000. |
 | Live Box cannot find the board | Close Arduino Serial Monitor, check USB data cables and repeat the USB check. For software assessment choose Rehearsal. |
+| Prisma reports a schema engine error on a fresh Windows installation | Check that the empty `backend/dev.db` file exists, then repeat the migration and status commands. |
+| Telegram is unavailable | Check that Live Box is running under the Windows account that saved the bot. Restart Live Box after saving. |
+
+To check the Telegram setup utility offline, run `& '.\tools\Set-Guardian-Telegram.cmd' --self-test` in PowerShell from the project root. This checks both setup buttons and Windows encryption with a fictional bot in a temporary folder. It does not verify message delivery.
