@@ -44,14 +44,15 @@ export class SerialGuardianAdapter implements DeviceAdapter {
   private candidate: boolean | null = null;
   private count = 0;
   private pending: ((reply: Reply) => void) | null = null;
-  private pendingExpectedPresence: boolean | null = null;
+  private pendingExpectedPresence: boolean | "inspection" | null = null;
+  private inspectionSupported = false;
   private pendingMute: ((received: boolean) => void) | null = null;
   private muteSupported = false;
   private doorOpenedAt: Date | null = null;
   private doorAlarmMuted = false;
   private unlockReceipt: { commandId: string; snapshot: DeviceSnapshot } | null = null;
 
-  constructor(private readonly write: (message: "pulse" | "mute") => void,
+  constructor(private readonly write: (message: "pulse" | "mute" | "inspect") => void,
       private readonly calibration: RangeCalibration, private readonly now = () => new Date()) {
     validateCalibration(calibration);
     this.nearestEmptyCm = "emptyBaselineCm" in calibration ? Math.min(...calibration.emptyBaselineCm) : undefined;
@@ -84,6 +85,7 @@ export class SerialGuardianAdapter implements DeviceAdapter {
     if (timing.test(line)) { this.verified = true; return; }
     if (line.startsWith("PG_TIMING_V1 ")) { this.disconnect(); return; }
     if (line === "PG_CAPS_V1 mute=1") { this.muteSupported = true; return; }
+    if (line === "PG_CAPS_V1 inspection=1") { this.inspectionSupported = true; return; }
     if (line === "PG_BUZZER_ACK OFF" && this.pendingMute) {
       const frame = this.current();
       if (frame) this.frame = { ...frame, buzzer: "OFF" };
@@ -95,7 +97,8 @@ export class SerialGuardianAdapter implements DeviceAdapter {
     if (!match) {
       if (line === "PG_ACK 5000" && this.pending) {
         const frame = this.current();
-        if (!frame || frame.door !== "CLOSED" || this.pendingExpectedPresence === null || this.presence !== this.pendingExpectedPresence) {
+        if (!frame || frame.door !== "CLOSED" || this.pendingExpectedPresence === null ||
+            (this.pendingExpectedPresence !== "inspection" && this.presence !== this.pendingExpectedPresence)) {
           this.disconnect();
           return;
         }
@@ -169,9 +172,16 @@ export class SerialGuardianAdapter implements DeviceAdapter {
     return age >= 0 && age <= maxAge ? this.frame : null;
   }
 
+  private canInspect(frame: Frame): boolean {
+    return frame.door === "CLOSED" && !this.cycle && !this.pending &&
+      (frame.relay === "READY" || (frame.relay === "NO_ECHO" && this.inspectionSupported));
+  }
+
   async readState(): Promise<DeviceSnapshot> {
     const frame = this.current();
     return { source: this.source, connectionStatus: frame ? "CONNECTED" : "DISCONNECTED",
+      inspectionReady: !!frame && this.canInspect(frame),
+      inspectionNeedsFirmware: frame?.relay === "NO_ECHO" && !this.inspectionSupported,
       unlockReady: frame?.relay === "READY" && !this.cycle && !this.pending, doorState: frame?.door ?? "UNKNOWN", parcelPresent: frame ? this.presence : null,
       // Electrical command output only, not independent mechanical bolt feedback.
       lockState: !frame ? "UNKNOWN" : frame.relay === "PULSE" ? "UNLOCKED" : "LOCKED",
@@ -237,8 +247,12 @@ export class SerialGuardianAdapter implements DeviceAdapter {
       return muted ? ack(this.now()) : reject("DEVICE_ERROR");
     }
     if (this.pending || this.cycle) return reject("DUPLICATE");
-    const expected = command.expectedParcelPresent;
-    if (frame.door !== "CLOSED" || frame.relay !== "READY" || typeof expected !== "boolean" || this.presence !== expected) {
+    const inspection = command.action === "CONSOLE_UNLOCK";
+    const expected = command.expectedParcelPresent ?? null;
+    if (inspection) {
+      if (!this.canInspect(frame)) return reject("INVALID_COMMAND");
+    } else if (frame.door !== "CLOSED" || frame.relay !== "READY" ||
+        typeof expected !== "boolean" || this.presence !== expected) {
       return reject("INVALID_COMMAND");
     }
     if (command.action === "UNLOCK") {
@@ -246,7 +260,7 @@ export class SerialGuardianAdapter implements DeviceAdapter {
         desired: !expected, openedAt: null, closedAt: null, confirmedAt: null, acknowledgedAt: null,
         occupiedEcho: null, closingSince: null, closedSamples: 0, count: 0, invalid: false };
     }
-    this.pendingExpectedPresence = expected;
+    this.pendingExpectedPresence = inspection ? "inspection" : expected;
     const reply = await new Promise<Reply>((resolve) => {
       const timer = setTimeout(() => this.pending?.("uncertain"), 1500);
       this.pending = (status) => {
@@ -255,7 +269,8 @@ export class SerialGuardianAdapter implements DeviceAdapter {
         this.pendingExpectedPresence = null;
         resolve(status);
       };
-      try { this.write("pulse"); } catch { this.pending?.("uncertain"); }
+      // Existing PG1 can pulse when the echo is outside calibration. Never retry a refusal.
+      try { this.write(inspection && this.inspectionSupported ? "inspect" : "pulse"); } catch { this.pending?.("uncertain"); }
     });
     if (reply !== "ack" || !this.healthy) {
       this.release(command.accessSessionId);
@@ -263,7 +278,7 @@ export class SerialGuardianAdapter implements DeviceAdapter {
       return reject(reply === "refused" ? "INVALID_COMMAND" : "DEVICE_ERROR");
     }
     const at = this.now();
-    if (command.action === "MANUAL_UNLOCK") return ack(at);
+    if (command.action === "MANUAL_UNLOCK" || inspection) return ack(at);
     // ACK is tied to this single write. Firmware double-checks the debounced closed door.
     this.unlockReceipt = { commandId: command.commandId, snapshot: { source: this.source, connectionStatus: "CONNECTED",
       doorState: "CLOSED", parcelPresent: expected, lockState: "UNLOCKED", buzzerState: frame.buzzer,
@@ -272,7 +287,7 @@ export class SerialGuardianAdapter implements DeviceAdapter {
   }
 }
 
-export function openGuardianDevKit(port: string, calibration: RangeCalibration) {
+export function openGuardianDevKit(port: string, calibration: RangeCalibration, onReading?: (line: string) => void) {
   if (process.platform !== "win32" || !/^COM[1-9]\d*$/i.test(port)) throw new Error("Guardian hardware mode requires a Windows COM port.");
   validateCalibration(calibration);
   const script = fileURLToPath(new URL("../../scripts/guardian-devkit-serial.ps1", import.meta.url));
@@ -280,7 +295,10 @@ export function openGuardianDevKit(port: string, calibration: RangeCalibration) 
     { windowsHide: true, stdio: ["pipe", "pipe", "pipe"] });
   const adapter = new SerialGuardianAdapter(message => { child.stdin.write(message + "\n"); }, calibration);
   const lines = createInterface({ input: child.stdout });
-  lines.on("line", line => adapter.ingest(line));
+  lines.on("line", line => {
+    adapter.ingest(line);
+    if (onReading && reading.test(line)) onReading(line);
+  });
   child.stderr.on("data", bytes => process.stderr.write(bytes));
   child.on("error", error => { console.error("Guardian serial transport:", error.message); adapter.disconnect(); });
   child.on("exit", () => { console.error("Guardian serial transport closed; access blocked."); adapter.disconnect(); });

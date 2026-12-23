@@ -88,6 +88,9 @@ function explainApiError(error: ApiErrorPayload, path: string, write: boolean): 
 
 // Ignore late session errors from requests sent before a new sign-in.
 let sessionGeneration = 0
+// Keep the run attached to this page, independent of cookies shared across tabs.
+export const practiceRun = typeof document === "undefined" ? undefined
+  : document.querySelector<HTMLMetaElement>('meta[name="guardian-practice"]')?.content
 
 export async function requestApi<T>(
   path: string,
@@ -95,6 +98,7 @@ export async function requestApi<T>(
 ): Promise<T> {
   const generation = sessionGeneration
   const headers = new Headers(init.headers)
+  if (practiceRun) headers.set("X-Guardian-Rehearsal", practiceRun)
   const write = !["GET", "HEAD"].includes((init.method ?? "GET").toUpperCase())
   if (init.body && !headers.has("Content-Type"))
     headers.set("Content-Type", "application/json")

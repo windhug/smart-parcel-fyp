@@ -1,4 +1,4 @@
-param([ValidateRange(0,120)][int]$WaitSeconds = 0, [switch]$ListOnly, [switch]$ConnectionOnly)
+param([ValidateRange(0,120)][int]$WaitSeconds = 0, [switch]$ListOnly, [switch]$ConnectionOnly, [int]$WatchDistanceForPanel = 0)
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot '..\..\hardware\ESP32_CAM_Camera_Test_Draft\CameraQrSerial.ps1')
 
@@ -30,12 +30,17 @@ function Read-DevKitPassive([string]$Port) {
         $priorSeq = -1L
         $priorOpenings = -1L
         $door = 'UNKNOWN'
-        while ($clock.Elapsed.TotalSeconds -lt 22 -and $samples.Count -lt 24) {
+        while ($WatchDistanceForPanel -or ($clock.Elapsed.TotalSeconds -lt 22 -and $samples.Count -lt 24)) {
+            if ($WatchDistanceForPanel -and $panel.HasExited) { return }
             try { $line = $serial.ReadLine().TrimEnd([char]13) } catch [TimeoutException] { continue }
             $distance = $null
             $currentProtocol = $null
             if ($line -cmatch '^PG1 (\d{1,10}) (\d{1,10}) (CLOSED|OPEN|UNKNOWN) ([A-Z_]+) (ON|OFF) (\d{1,5})\s*$') {
                 $currentProtocol = 'PG1'
+                if ($WatchDistanceForPanel) {
+                    [Console]::WriteLine($line.Trim())
+                    continue
+                }
                 $seq = [long]$Matches[1]
                 $openings = [long]$Matches[2]
                 $door = $Matches[3]
@@ -103,6 +108,15 @@ do {
 
 if ($ListOnly) {
     $detected | ConvertTo-Json -Depth 4
+    exit 0
+}
+
+if ($WatchDistanceForPanel) {
+    if ($detected.DevKit.Count -ne 1) { exit 2 }
+    try {
+        $panel = [Diagnostics.Process]::GetProcessById($WatchDistanceForPanel)
+        Read-DevKitPassive $detected.DevKit[0].Port
+    } catch { exit 3 }
     exit 0
 }
 

@@ -44,6 +44,21 @@ function createAppWithMockEnvironment(nodeEnvironment: string | undefined, enabl
   }
 }
 
+test("a replacement server refuses an old practice page and a mismatched share before accepting writes", async () => {
+  const { server, baseUrl } = await startTestServer(createAppWithMockEnvironment("development", "true"));
+  try {
+    for (const name of ["x-guardian-rehearsal", "x-guardian-live-share"]) {
+      const response = await fetch(baseUrl + "/api/courier/verify", {
+        method: "POST", headers: { [name]: name === "x-guardian-rehearsal" ? "a".repeat(32) : "1" },
+      });
+      assert.equal(response.status, 409);
+      assert.equal((await response.json()).error.code, "MODE_CHANGED");
+    }
+  } finally {
+    await closeTestServer(server);
+  }
+});
+
 test("mock device controls require an explicit development or test environment and opt-in flag", () => {
   const cases: Array<{ nodeEnvironment: string | undefined; enableFlag: string | undefined; expected: boolean }> = [
     { nodeEnvironment: undefined, enableFlag: undefined, expected: false },

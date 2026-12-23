@@ -99,11 +99,13 @@ void reportUnlockStatus(unsigned long now) {
   Serial.printf("PG_TIMING_V1 pulse_ms=%lu cooldown_ms=0 state=%s\n",
                 relayPulseMs, unlockStateName(getUnlockState(now)));
   Serial.println("PG_CAPS_V1 mute=1");
+  Serial.println("PG_CAPS_V1 inspection=1");
 }
 
-void requestUnlock(unsigned long now) {
+void requestUnlock(unsigned long now, bool inspection) {
   const UnlockState state = getUnlockState(now);
-  if (state != UnlockState::Ready) {
+  // The PC authorizes an owner inspection separately. It can waive only the echo.
+  if (state != UnlockState::Ready && !(inspection && state == UnlockState::NoEcho)) {
     Serial.printf("PG_REFUSED %s\n", unlockStateName(state));
     return;
   }
@@ -178,8 +180,21 @@ void loop() {
   if (alarmWasActive != doorAlarmActive) {
     Serial.println(doorAlarmActive ? "Door alarm ON." : "Door alarm OFF.");
   }
-  if (command == 'g') {
-    requestUnlock(now);
+  // A full, time-bounded token avoids adding a second single-key unlock.
+  static const char inspectionToken[] = "PG_INSPECT\n";
+  static size_t matched = 0;
+  static unsigned long started = 0;
+  if (matched && now - started > 500) matched = 0;
+  if (command >= 0 && (matched || command == inspectionToken[0])) {
+    if (!matched) started = now;
+    if (command != inspectionToken[matched]) {
+      matched = 0;
+    } else if (++matched == sizeof(inspectionToken) - 1) {
+      matched = 0;
+      requestUnlock(now, true);
+    }
+  } else if (command == 'g') {
+    requestUnlock(now, false);
   } else if (command == '?') {
     reportUnlockStatus(now);
   }

@@ -20,6 +20,8 @@ if (webRoot && (host !== "127.0.0.1" || !isAbsolute(webRoot) || !existsSync(join
 }
 await failInterruptedAccessSessions(prisma, new Date());
 const hardwareEnabled = process.env.GUARDIAN_HARDWARE === "1";
+const consoleKey = hardwareEnabled && process.env.GUARDIAN_LAUNCHED === "1" ? process.env.GUARDIAN_CONSOLE_KEY : undefined;
+delete process.env.GUARDIAN_CONSOLE_KEY;
 const hardwarePort = hardwareEnabled ? process.env.GUARDIAN_DEVKIT_PORT : undefined;
 if (hardwareEnabled && !hardwarePort) throw new Error("GUARDIAN_DEVKIT_PORT is required in hardware mode.");
 if (hardwarePort && host !== "127.0.0.1") throw new Error("Guardian hardware mode requires HOST=127.0.0.1.");
@@ -29,13 +31,16 @@ function loadRangeCalibration(): RangeCalibration {
   return { presentMax: Number(process.env.GUARDIAN_PRESENT_MAX_CM),
     emptyMin: Number(process.env.GUARDIAN_EMPTY_MIN_CM), emptyMax: Number(process.env.GUARDIAN_EMPTY_MAX_CM) };
 }
-const hardware = hardwarePort ? openGuardianDevKit(hardwarePort, loadRangeCalibration()) : null;
+// Forward only PG1 measurements to the parent control panel, never to the web API.
+const panelReading = process.env.GUARDIAN_LAUNCHED === "1" ? (line: string) => console.log(line) : undefined;
+const hardware = hardwarePort ? openGuardianDevKit(hardwarePort, loadRangeCalibration(), panelReading) : null;
 const telegramSender = new TelegramBotApiSender(process.env.TELEGRAM_BOT_TOKEN);
 const rehearsalId = process.env.GUARDIAN_LAUNCHED === "1" && host === "127.0.0.1" && webRoot &&
   !hardwareEnabled && process.env.ENABLE_MOCK_DEVICE_EVENTS === "true" &&
   /^[a-f0-9]{32}$/.test(process.env.GUARDIAN_REHEARSAL_ID ?? "") ? process.env.GUARDIAN_REHEARSAL_ID : undefined;
 const app = createApp({
-  deviceAdapter: hardware?.adapter, webRoot, rehearsalId, telegramSender,
+  deviceAdapter: hardware?.adapter, webRoot, rehearsalId, telegramSender, consoleKey,
+  localConsoleEnabled: !!consoleKey && process.env.GUARDIAN_LOCAL_CONSOLE === "1",
   courierCameraDisabled: hardwareEnabled && process.env.GUARDIAN_COURIER_CAMERA_DISABLED === "1",
   requireDeliveryQr: hardwareEnabled, doorOpenTimeoutMs: hardware ? 10_000 : undefined,
 });

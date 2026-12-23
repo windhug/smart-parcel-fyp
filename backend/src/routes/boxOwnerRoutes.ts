@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { Router, type Response } from "express";
+import { Router, type Request, type Response } from "express";
 import { hasCurrentDeviceState, type DeviceAdapter } from "../device/DeviceAdapter.js";
 import { ParcelStatus, type Prisma, type PrismaClient } from "../generated/prisma/client.js";
 import { sendApiError } from "../http/errors.js";
@@ -26,7 +26,7 @@ function boxResetProblem(state: Awaited<ReturnType<DeviceAdapter["readState"]>>)
 
 export function createBoxOwnerControls(
   database: PrismaClient, device: DeviceAdapter, now: () => Date,
-  deliveryQr: ReturnType<typeof createDeliveryQrRegistry>, ownerId?: string,
+  deliveryQr: ReturnType<typeof createDeliveryQrRegistry>, ownerId?: string, consoleKey?: string,
 ) {
   const router = Router();
   let manualUnlockPending = false;
@@ -138,20 +138,49 @@ export function createBoxOwnerControls(
   router.post("/management/reset", (_request, response) => recover(response));
   router.delete("/management/parcels/:id", (request, response) => recover(response, request.params.id));
 
-  router.post("/:action", async (request, response) => {
-    const residentId = response.locals.residentId as string;
-    if (!mayControl(residentId)) {
-      sendApiError(response, 403, "BOX_OWNER_REQUIRED", "Only the configured box owner can use this control.");
+  function fromConsole(request: Request): boolean {
+    return device.source === "DEVICE" && !!consoleKey && request.get("x-guardian-console") === consoleKey &&
+      request.get("origin") === undefined && request.get("x-guardian-live-share") === undefined &&
+      request.get("sec-fetch-site") === undefined && request.socket.remoteAddress === "127.0.0.1";
+  }
+
+  // Separate from the resident router. This capability cannot access records or create a session.
+  async function localControl(request: Request, response: Response) {
+    if (!ownerId || !fromConsole(request) || request.get("cookie") !== undefined ||
+        !(await database.resident.findUnique({ where: { id: ownerId }, select: { id: true } }))) {
+      sendApiError(response, 403, "CONSOLE_REQUIRED", "Restart Live Box on the PC plugged into the box.");
       return;
     }
+    return control(request, response, null);
+  }
+
+  async function control(request: Request, response: Response, residentId: string | null) {
     const action = request.params.action;
     if (action !== "unlock" && action !== "mute") {
       sendApiError(response, 404, "UNKNOWN_BOX_CONTROL", "This box control does not exist.");
       return;
     }
     const unlocking = action === "unlock";
+    const cardTest = unlocking && request.body?.purpose === "OWNER_CARD_TEST";
+    const inspection = unlocking && request.body?.purpose === "OWNER_CONSOLE";
+    if (residentId === null && unlocking && !inspection && !cardTest) {
+      sendApiError(response, 400, "UNKNOWN_BOX_CONTROL", "Choose a control in the Live Box window.");
+      return;
+    }
+    if (inspection && !fromConsole(request)) {
+      sendApiError(response, 403, "CONSOLE_REQUIRED", "Use the owner controls on the PC plugged into the box.");
+      return;
+    }
     if (unlocking && (manualUnlockPending || maintenancePending)) {
       sendApiError(response, 409, "BOX_NOT_READY", "A manual unlock is already in progress.");
+      return;
+    }
+    if (cardTest && (device.source !== "DEVICE" || deliveryQr.active() || !deliveryQr.beginMaintenance())) {
+      sendApiError(response, 409, "CARD_TEST_UNAVAILABLE", "Use Live Box and finish any waiting delivery QR before testing the card.");
+      return;
+    }
+    if (inspection && (deliveryQr.active() || !deliveryQr.beginMaintenance())) {
+      sendApiError(response, 409, "DELIVERY_IN_PROGRESS", "Finish or cancel the delivery QR before opening the box.");
       return;
     }
     if (unlocking) manualUnlockPending = true;
@@ -161,17 +190,36 @@ export function createBoxOwnerControls(
       // An open door has no reliable parcel echo, but can still be silenced.
       const openPhysicalDoor = !unlocking && state.source === "DEVICE" &&
         state.connectionStatus === "CONNECTED" && state.doorState === "OPEN";
-      if ((!hasCurrentDeviceState(state) && !openPhysicalDoor) || state.doorState === "UNKNOWN") {
+      if (inspection) {
+        if (state.source !== "DEVICE" || state.connectionStatus !== "CONNECTED" || !state.doorLockCurrent) {
+          sendApiError(response, 409, "BOX_STATE_UNKNOWN", "Check the lock board USB cable and wait for a door update.");
+          return;
+        }
+        if (state.doorState !== "CLOSED" || state.lockState !== "LOCKED") {
+          sendApiError(response, 409, "BOX_NOT_READY", "Close the door and wait for it to lock before trying again.");
+          return;
+        }
+        if (!state.inspectionReady) {
+          sendApiError(response, 409, "BOX_NOT_READY", state.inspectionNeedsFirmware
+            ? "The parcel sensor is not responding. This lock board needs an update to open without a reading."
+            : "The lock board is busy. Wait for it to be ready before trying again.");
+          return;
+        }
+      } else if ((!hasCurrentDeviceState(state) && !openPhysicalDoor) || state.doorState === "UNKNOWN") {
         sendApiError(response, 409, "BOX_STATE_UNKNOWN", "Check the box connection and door state first.");
         return;
       }
       if (unlocking) {
+        if (cardTest && state.parcelPresent !== false) {
+          sendApiError(response, 409, "CARD_TEST_NOT_EMPTY", "Use an empty box for the card test. Check its contents and close the door.");
+          return;
+        }
         const active = await database.accessSession.findFirst({ where: { status: "ACTIVE" }, select: { id: true } });
         if (active) {
           sendApiError(response, 409, "ACCESS_SESSION_ACTIVE", "Finish the current delivery or collection first.");
           return;
         }
-        if (state.doorState !== "CLOSED" || state.lockState !== "LOCKED" || state.parcelPresent === null || state.unlockReady === false) {
+        if (!inspection && (state.doorState !== "CLOSED" || state.lockState !== "LOCKED" || state.parcelPresent === null || state.unlockReady === false)) {
           sendApiError(response, 409, "BOX_NOT_READY", "Wait for the closed box to report a confirmed state.");
           return;
         }
@@ -179,11 +227,15 @@ export function createBoxOwnerControls(
 
       const commandId = randomUUID();
       const result = await device.executeCommand({ commandId, accessSessionId: commandId,
-        action: unlocking ? "MANUAL_UNLOCK" : "MUTE_DOOR_ALARM", expiresAt: new Date(now().getTime() + 5000),
-        ...(unlocking ? { expectedParcelPresent: state.parcelPresent ?? undefined } : {}) });
+        action: inspection ? "CONSOLE_UNLOCK" : unlocking ? "MANUAL_UNLOCK" : "MUTE_DOOR_ALARM",
+        expiresAt: new Date(now().getTime() + 5000),
+        ...(unlocking && !inspection ? { expectedParcelPresent: state.parcelPresent ?? undefined } : {}) });
       await database.auditLog.create({ data: {
-        eventType: unlocking ? "BOX_OWNER_MANUAL_UNLOCK" : "BOX_OWNER_MUTE_DOOR_ALARM", actorType: "RESIDENT",
-        actorResidentId: residentId, details: JSON.stringify({ commandId, outcome: result.status, source: device.source }),
+        eventType: unlocking ? "BOX_OWNER_MANUAL_UNLOCK" : "BOX_OWNER_MUTE_DOOR_ALARM",
+        actorType: residentId === null ? "LOCAL_CONSOLE" : "RESIDENT",
+        actorResidentId: residentId, details: JSON.stringify({ commandId, outcome: result.status, source: device.source,
+          ...(cardTest ? { purpose: "OWNER_CARD_TEST" } : {}),
+          ...(inspection ? { purpose: "OWNER_CONSOLE", parcelPresent: state.parcelPresent } : {}) }),
       } });
       if (result.status !== "ACKNOWLEDGED") {
         sendApiError(response, 503, "BOX_CONTROL_UNCONFIRMED", "The box did not confirm the command. Check the box before trying again.");
@@ -191,11 +243,20 @@ export function createBoxOwnerControls(
       }
       response.json({ acknowledged: true });
     } finally {
+      if (cardTest || inspection) deliveryQr.finishMaintenance(false);
       if (unlocking) manualUnlockPending = false;
     }
+  }
+  router.post("/:action", async (request, response) => {
+    const residentId = response.locals.residentId as string;
+    if (!mayControl(residentId)) {
+      sendApiError(response, 403, "BOX_OWNER_REQUIRED", "Only the configured box owner can use this control.");
+      return;
+    }
+    return control(request, response, residentId);
   });
   return {
-    router,
+    router, localControl,
     deleteOwnParcel: (parcelId: string, response: Response) => recover(response, parcelId, true),
   };
 }

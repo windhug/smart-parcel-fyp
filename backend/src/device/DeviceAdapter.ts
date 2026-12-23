@@ -24,9 +24,12 @@ export type DeviceSnapshot = {
   /** A safe logical error code. Transport details must not be included. */
   errorCode?: DeviceStateError;
   unlockReady?: boolean;
+  /** Local owner inspection only. Never use this to authorize parcel access. */
+  inspectionReady?: boolean;
+  inspectionNeedsFirmware?: boolean;
 };
 
-export type DeviceCommandAction = "UNLOCK" | "MANUAL_UNLOCK" | "RELOCK" | "BUZZER_ON" | "BUZZER_OFF" | "MUTE_DOOR_ALARM";
+export type DeviceCommandAction = "UNLOCK" | "MANUAL_UNLOCK" | "CONSOLE_UNLOCK" | "RELOCK" | "BUZZER_ON" | "BUZZER_OFF" | "MUTE_DOOR_ALARM";
 
 export type DeviceCommand = {
   commandId: string;

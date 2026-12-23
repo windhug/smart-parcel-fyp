@@ -133,7 +133,7 @@ export default function Dashboard({
         </section>
         <div className="dashboard-device">
           <DeviceStatus {...deviceProps}>
-            {mockControlsEnabled && (
+            {mockControlsEnabled && ["127.0.0.1", "localhost"].includes(window.location.hostname) && (
               <MockDeviceTools
                 onInitialize={onInitializeMock}
                 onRestoreOccupied={onRestoreOccupiedMock}

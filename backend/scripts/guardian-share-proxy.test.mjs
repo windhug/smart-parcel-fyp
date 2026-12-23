@@ -19,6 +19,23 @@ async function start(server, context) {
   return server.address().port;
 }
 
+function client(port) {
+  return (path, { method = "GET", headers, body } = {}) => new Promise((resolve, reject) => {
+    const outgoing = httpRequest({ hostname: "127.0.0.1", port, path, method,
+      headers: { Host: host, ...(body && { "Content-Length": Buffer.byteLength(body) }), ...headers } },
+    async response => {
+      try {
+        const chunks = [];
+        for await (const chunk of response) chunks.push(chunk);
+        resolve(new Response(chunks.length ? Buffer.concat(chunks) : null,
+          { status: response.statusCode, headers: response.headers }));
+      } catch (error) { reject(error); }
+    });
+    outgoing.once("error", reject);
+    outgoing.end(body);
+  });
+}
+
 test("the invitation shares the Resident and Courier app without exposing local box controls", async context => {
   const observed = [];
   const app = createServer(async (request, response) => {
@@ -36,20 +53,7 @@ test("the invitation shares the Resident and Courier app without exposing local 
   const bridge = createGuardianShareProxy({ publicOrigin, inviteKey, upstreamPort,
     ownerEmail: "admin@example.test", checkId: "verified-by-launcher" });
   const port = await start(bridge, context);
-  const request = (path, { method = "GET", headers, body } = {}) => new Promise((resolve, reject) => {
-    const outgoing = httpRequest({ hostname: "127.0.0.1", port, path, method,
-      headers: { Host: host, ...(body && { "Content-Length": Buffer.byteLength(body) }), ...headers } },
-    async response => {
-      try {
-        const chunks = [];
-        for await (const chunk of response) chunks.push(chunk);
-        resolve(new Response(chunks.length ? Buffer.concat(chunks) : null,
-          { status: response.statusCode, headers: response.headers }));
-      } catch (error) { reject(error); }
-    });
-    outgoing.once("error", reject);
-    outgoing.end(body);
-  });
+  const request = client(port);
 
   assert.equal((await request("/")).status, 403);
   assert.equal((await request("/join", { headers: { Host: "wrong.example" } })).status, 400);
@@ -69,6 +73,10 @@ test("the invitation shares the Resident and Courier app without exposing local 
   assert.equal((await request("/courier", { headers: browser })).status, 200);
   assert.equal((await request("/api/courier/live-display", { headers: browser })).status, 200);
   assert.equal((await request("/api/box-owner/unlock", { method: "POST", headers: browser })).status, 404);
+  for (const action of ["unlock", "mute"]) {
+    assert.equal((await request("/api/local-console/" + action, { method: "POST",
+      headers: { ...browser, "x-guardian-console": "unused" } })).status, 404);
+  }
   assert.equal((await request("/api/box-owner/management", { headers: browser })).status, 404);
   assert.equal((await request("/api/box-owner/management/reset", { method: "POST", headers: browser })).status, 404);
   assert.equal((await request("/api/box-owner/management/parcels/test", { method: "DELETE", headers: browser })).status, 404);
@@ -128,4 +136,49 @@ test("the invitation shares the Resident and Courier app without exposing local 
   assert.deepEqual(observed.map(record => record.path),
     ["/", "/courier", "/api/courier/live-display", "/api/profile/telegram", qr, qrStatus, qrStatus + "/cancel", trackingPhoto,
       "/api/auth/login", "/api/auth/login", "/api/parcels/demo-id/collection", parcel]);
+
+  // The same invitation can start a different run. Old tabs must stay isolated
+  // even after the browser joins the new mode and replaces its invite cookie.
+  const rehearsalId = "a".repeat(32);
+  const practice = client(await start(createGuardianShareProxy({
+    publicOrigin, inviteKey, upstreamPort, rehearsalId,
+  }), context));
+  const admission2 = await practice("/join", { method: "POST", headers: { Origin: publicOrigin },
+    body: JSON.stringify({ key: inviteKey }) });
+  const practiceInvite = admission2.headers.get("set-cookie").split(";")[0];
+  assert.notEqual(practiceInvite, invite);
+  assert.equal((await practice("/", { headers: browser })).status, 403);
+  assert.equal((await request("/", { headers: { Cookie: practiceInvite } })).status, 403);
+  const runHeader = { "X-Guardian-Rehearsal": rehearsalId };
+  const headers = { ...runHeader, Origin: publicOrigin, Cookie: practiceInvite + "; resident_session=" + residentToken,
+    "Content-Type": "application/json" };
+  const post = { method: "POST", headers, body: "{}" };
+  assert.equal((await request("/api/parcels", { ...post, headers: { ...courierWrite.headers, ...runHeader } })).status, 409);
+  assert.equal((await practice("/api/parcels", { headers: { Cookie: practiceInvite } })).status, 409);
+  assert.equal((await practice("/api/parcels", { headers: { ...headers, "X-Guardian-Rehearsal": "b".repeat(32) } })).status, 409);
+  const signedIn = await practice("/api/auth/login", post);
+  assert.equal(observed.at(-1).headers.cookie, undefined);
+  const cookie = signedIn.headers.get("set-cookie").split(";")[0];
+  assert.match(cookie, /^__Host-guardian-practice=/);
+  headers.Cookie += "; " + cookie;
+  assert.equal((await practice("/api/courier/verify", post)).status, 200);
+  assert.equal(observed.at(-1).headers.cookie, "resident_session=" + residentToken);
+  assert.equal(observed.at(-1).headers["x-guardian-rehearsal"], rehearsalId);
+  assert.equal((await practice("/api/courier/session/events", { ...post, headers: {
+    ...headers, "X-Access-Session-Token": residentToken, "X-Guardian-Camera": "1" } })).status, 200);
+  assert.equal(observed.at(-1).headers["x-access-session-token"], residentToken);
+  assert.equal(observed.at(-1).headers["x-guardian-camera"], undefined);
+  assert.equal((await practice("/api/courier/verify-qr", post)).status, 415);
+  const png = Buffer.from("89504e470d0a1a0a", "hex");
+  assert.equal((await practice("/api/courier/verify-qr", { ...post, headers: { ...headers, "Content-Type": "image/png" }, body: png })).status, 200);
+  assert.equal(observed.at(-1).headers["content-type"], "image/png");
+  for (const route of ["/api/collection-sessions/sample/events", "/api/courier/session/events", "/api/courier/verify"]) {
+    assert.equal((await practice(route, post)).status, 200);
+    assert.equal((await request(route, courierWrite)).status, 404);
+  }
+  for (const route of [qr, trackingPhoto, "/api/courier/camera-ready", "/api/box-owner/unlock",
+    "/api/box-owner/mute", "/api/local-console/unlock", "/api/local-console/mute", "/api/profile/telegram", "/api/auth/forgot-password",
+    "/api/mock-device/initialize-empty-box", "/api/mock-device/restore-occupied-scenario"]) {
+    assert.equal((await practice(route, post)).status, 404);
+  }
 });

@@ -318,6 +318,7 @@ select.field-input { padding-block: 0; line-height: 1.3; }
 .courier-stage.is-done { border-color: var(--pg-step-done); }
 .courier-stage span { display: block; font-size: 12px; margin-bottom: 3px; }
 .courier-card { padding: 26px; background: #fff; color: var(--pg-ink); }
+.practice-qr-button.btn { min-height: 48px; border-color: var(--pg-accent); color: var(--pg-accent-text); }
 .courier-title { display: flex; align-items: center; gap: 12px; }
 .courier-card h1 { font-size: clamp(26px, 5vw, 34px); letter-spacing: -.025em; }
 .inline-progress { display: flex; align-items: center; gap: 9px; color: var(--status-blue-ink); font-size: 14px; font-weight: 600; }

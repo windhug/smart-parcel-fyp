@@ -3,6 +3,10 @@ import { createServer, request as requestUpstream } from "node:http";
 
 const shareCookie = "__Host-guardian-invite";
 const residentCookie = "resident_session";
+const practiceCookie = "__Host-guardian-practice";
+const practiceEvents = "/api/courier/session/events";
+const practiceQr = "/api/courier/verify-qr";
+const practiceWrites = /^\/api\/(?:courier\/(?:verify|verify-qr|session\/events)|collection-sessions\/[a-z0-9_-]+\/events)$/;
 const keyPattern = /^[A-Za-z0-9_-]{43}$/;
 const reads = /^\/api\/(?:auth\/session|device-state|profile|notifications|parcels(?:\/[a-z0-9_-]+)?|courier\/(?:device-mode|live-display|delivery-qr\/[a-zA-Z0-9_-]{32}))$/;
 const writes = /^\/api\/(?:profile\/telegram|auth\/(?:register|login|logout|forgot-password|reset-password)|parcels(?:\/[a-z0-9_-]+\/collection(?:\/confirm)?)?|notifications\/read-all|courier\/(?:delivery-qr(?:\/[a-zA-Z0-9_-]{32}\/cancel)?|read-tracking-photo))$/;
@@ -27,7 +31,12 @@ const inviteScript = `
     document.querySelector("#status").textContent = "Open the invitation link sent by the box owner.";
   });`;
 
-function allowed(method, path) {
+function allowed(method, path, practice) {
+  if (practice) {
+    if (method === "POST" && practiceWrites.test(path)) return true;
+    if (path.startsWith("/api/courier/") && path !== "/api/courier/device-mode") return false;
+    if (["/api/profile/telegram", "/api/auth/forgot-password", "/api/auth/reset-password"].includes(path)) return false;
+  }
   if (method === "GET" || method === "HEAD") {
     return pages.has(path) || /^\/assets\/[a-z0-9._-]+$/i.test(path) ||
       path === "/assets/tracking-ocr-v6/eng.traineddata.gz" || reads.test(path);
@@ -59,13 +68,18 @@ async function readBody(request, maximum) {
   return Buffer.concat(chunks);
 }
 
-export function createGuardianShareProxy({ publicOrigin, inviteKey, ownerEmail, checkId, upstreamPort = 3000 }) {
+export function createGuardianShareProxy({ publicOrigin, inviteKey, ownerEmail, checkId, upstreamPort = 3000, rehearsalId }) {
+  if (rehearsalId !== undefined && !/^[a-f0-9]{32}$/.test(rehearsalId)) {
+    throw new Error("A valid practice session is required.");
+  }
   const origin = new URL(publicOrigin);
   if (origin.protocol !== "https:" || origin.origin !== publicOrigin || !keyPattern.test(inviteKey)) {
     throw new Error("The share requires a fixed HTTPS origin and a valid invitation key.");
   }
   const localOrigin = `http://127.0.0.1:${upstreamPort}`;
-  const sessionKey = createHmac("sha256", inviteKey).update("guardian-share-v1").digest("base64url");
+  const scope = rehearsalId ? "practice:" + rehearsalId : "guardian-share-v1";
+  const sessionKey = createHmac("sha256", inviteKey).update(scope).digest("base64url");
+  const browserSession = rehearsalId ? practiceCookie : residentCookie;
   const localOwner = ownerEmail?.trim().toLowerCase();
   const server = createServer({ requestTimeout: 15_000, headersTimeout: 10_000 }, (incoming, outgoing) => {
     void handle(incoming, outgoing).catch(() => {
@@ -106,8 +120,13 @@ export function createGuardianShareProxy({ publicOrigin, inviteKey, ownerEmail, 
     if (!matchesKey(readCookie(incoming, shareCookie), sessionKey)) {
       return reject(outgoing, 403, "INVITE_REQUIRED", "Open the invitation link sent by the box owner.");
     }
-    if (!allowed(method, pathname)) {
-      return reject(outgoing, 404, "SHARE_ROUTE_UNAVAILABLE", "This action is available at the box computer.");
+    // Reopening the invitation in a second tab changes cookies for the whole
+    // browser. Bind API calls to the page that actually initiated them as well.
+    if (pathname.startsWith("/api/") && incoming.headers["x-guardian-rehearsal"] !== rehearsalId) {
+      return reject(outgoing, 409, "MODE_CHANGED", "This session ended. Open the invitation link again.");
+    }
+    if (!allowed(method, pathname, !!rehearsalId)) {
+      return reject(outgoing, 404, "SHARE_ROUTE_UNAVAILABLE", "This action is unavailable through this link.");
     }
     const writing = method === "POST" || method === "PATCH" || method === "DELETE";
     if ((writing && !sameOrigin) || (pathname.startsWith("/api/") && incoming.headers["sec-fetch-site"] === "cross-site")) {
@@ -116,7 +135,13 @@ export function createGuardianShareProxy({ publicOrigin, inviteKey, ownerEmail, 
     let body = writing ? await readBody(incoming, 256 * 1024) : null;
     if (writing && !body) return reject(outgoing, 413, "REQUEST_TOO_LARGE", "The request is too large.");
     let data;
-    if (body?.length) {
+    const card = rehearsalId && pathname === practiceQr;
+    if (card) {
+      if (incoming.headers["content-type"] !== "image/png" || incoming.headers["content-encoding"] ||
+          !body?.subarray(0, 8).equals(Buffer.from("89504e470d0a1a0a", "hex"))) {
+        return reject(outgoing, 415, "INVALID_CARD", "Choose a practice QR card in PNG format.");
+      }
+    } else if (body?.length) {
       const json = /^application\/json(?:\s*;\s*charset\s*=\s*"?utf-8"?)?$/i.test(incoming.headers["content-type"] ?? "");
       if (!json || incoming.headers["content-encoding"]) {
         return reject(outgoing, 415, "UNSUPPORTED_CONTENT", "Submit changes using the Guardian app.");
@@ -135,12 +160,20 @@ export function createGuardianShareProxy({ publicOrigin, inviteKey, ownerEmail, 
     for (const name of ["accept", "content-type", "if-none-match", "if-modified-since"]) {
       if (incoming.headers[name]) headers[name] = incoming.headers[name];
     }
-    const session = readCookie(incoming, residentCookie);
+    if (rehearsalId) {
+      headers["x-guardian-rehearsal"] = rehearsalId;
+      if (pathname === practiceEvents) {
+        const access = incoming.headers["x-access-session-token"];
+        if (typeof access === "string" && keyPattern.test(access)) headers["x-access-session-token"] = access;
+      }
+    }
+    if (!rehearsalId) headers["x-guardian-live-share"] = "1";
+    const session = readCookie(incoming, browserSession);
     if (session && keyPattern.test(session)) headers.cookie = `${residentCookie}=${session}`;
     if (writing) {
       headers.origin = localOrigin;
       headers["content-length"] = body.length;
-      if (body.length) headers["content-type"] = "application/json";
+      if (body.length) headers["content-type"] = card ? "image/png" : "application/json";
     }
     const upstream = requestUpstream({ hostname: "127.0.0.1", port: upstreamPort, method,
       path: pathname + search, headers, timeout: 12_000 }, response => {
@@ -149,8 +182,10 @@ export function createGuardianShareProxy({ publicOrigin, inviteKey, ownerEmail, 
         if (response.headers[name] !== undefined) forwarded[name] = response.headers[name];
       }
       if (response.headers["set-cookie"]) {
-        forwarded["set-cookie"] = response.headers["set-cookie"].map(cookie =>
-          /(?:^|;)\s*Secure(?:;|$)/i.test(cookie) ? cookie : `${cookie}; Secure`);
+        forwarded["set-cookie"] = response.headers["set-cookie"]
+          .filter(cookie => cookie.startsWith(residentCookie + "="))
+          .map(cookie => browserSession + cookie.slice(residentCookie.length))
+          .map(cookie => /(?:^|;)\s*Secure(?:;|$)/i.test(cookie) ? cookie : cookie + "; Secure");
       }
       outgoing.writeHead(response.statusCode ?? 502, forwarded);
       response.on("error", () => outgoing.destroy());

@@ -26,3 +26,52 @@ dist/
 /hardware/ESP32_CAM_Camera_Test_Draft/esp32-cam-test-*.jpg
 /hardware/ESP32_CAM_Camera_Test_Draft/qr_test*.jpg
 /hardware/Parcel_Guardian_DevKit/build/
+
+# Private databases, backups, local credentials and output from the launcher.
+*.db
+*.db-*
+*.sqlite
+*.sqlite-*
+*.sqlite3
+*.sqlite3-*
+*.dpapi
+*.dpapi.*
+*.pem
+*.key
+*.pfx
+*.p12
+*.bak
+*.zip
+/backend/src/generated/prisma/
+/hardware/**/build/
+
+# Local report material, personal records and assistant handover notes.
+/FYP_REPORT_MATERIALS/
+/CODEX_AI_USAGE_HISTORY.md
+/BTIS*.pdf
+/AGENTS.md
+/PROJECT_HANDOFF.md
+/PROJECT_PROGRESS.md
+/mackdown AI prompt.md
+/Smart Parcel Management System UI/AGENTS.md
+/Smart Parcel Management System UI/CLAUDE.md
+/Smart Parcel Management System UI/src/imports/pasted_text/
+/Smart Parcel Management System UI/.figma/make/*
+!/Smart Parcel Management System UI/.figma/make/site.json
+/hardware/reference/
+/hardware/HARDWARE_BUILD_HANDOFF.md
+/hardware/HARDWARE_PURCHASE_PLAN.md
+/docs/CREATE_UAT_FORM.gs
+/docs/PARCEL_GUARDIAN_UAT.md
+
+# Superseded guides, individual component experiments and legacy launchers.
+/docs/PHASE4_USER_ASSESSMENT_TEMPLATE.md
+/docs/PHASE4_VALIDATION_PLAN.md
+/docs/PARCEL_GUARDIAN_INTEGRATION.md
+/hardware/*_Test/
+/hardware/ESP32_Integration_Test_Draft/
+/Start-QR-Unlock-Demo.cmd
+/backend/scripts/guardian-demo-qr.mjs
+/hardware/ESP32_CAM_Camera_Test_Draft/Start-QR-Unlock-Demo.ps1
+/hardware/ESP32_CAM_Camera_Test_Draft/Capture-Photo-COM*.cmd
+/hardware/ESP32_CAM_Camera_Test_Draft/Scan-QR-COM*.cmd

@@ -30,7 +30,8 @@ export default function CourierDeliveryApp() {
   const [deviceMode, setDeviceMode] = useState<DeviceState["source"] | null>(null)
   const [modeFailed, setModeFailed] = useState(false)
   const [modeAttempt, setModeAttempt] = useState(0)
-  const rehearsal = deviceMode === "MOCK" && new URLSearchParams(window.location.search).get("rehearsal") === "1"
+  const cardInput = useRef<HTMLInputElement>(null)
+  const [checkingCard, setCheckingCard] = useState(false)
   const [trackingNumber, setTrackingNumber] = useState("")
   const [session, setSession] = useState<CourierSession | null>(null)
   const [source, setSource] = useState<DeviceState["source"]>("NOT_CONFIGURED")
@@ -63,8 +64,9 @@ export default function CourierDeliveryApp() {
     await submitVerification(() => courierApi.verify(trackingNumber.trim()))
   }
 
-  async function submitVerification(run: () => ReturnType<typeof courierApi.verify>) {
+  async function submitVerification(run: () => ReturnType<typeof courierApi.verify>, fromCard = false) {
     if (busy) return
+    setCheckingCard(fromCard)
     setBusy(true)
     setError("")
     setErrorCode("")
@@ -83,9 +85,10 @@ export default function CourierDeliveryApp() {
       setError(
         requestError instanceof Error
           ? requestError.message
-          : "Could not verify this parcel identifier.",
+          : "We couldn’t check this parcel. Try again.",
       )
     } finally {
+      setCheckingCard(false)
       setBusy(false)
     }
   }
@@ -143,25 +146,25 @@ export default function CourierDeliveryApp() {
   const stage = step === "verify" ? (busy ? 1 : 0) : step === "complete" ? 3 : 2
   const deliveryStep =
     step === "door" ? 0 : step === "presence" ? 1 : step === "close" ? 2 : 3
-  const stages = ["Identifier", "Verify", "Delivery", "Complete"]
+  const stages = ["Parcel", "Check", "Delivery", "Complete"]
   const actions = {
     door: {
       title: "Open the box door",
       detail: "Access has been granted for this parcel.",
       event: "DOOR_OPEN" as const,
-      button: "Simulate manual door opening",
+      button: "Open the practice door",
     },
     presence: {
       title: "Deposit the parcel",
       detail: "Place the parcel inside the box. Presence must be confirmed.",
       event: "PARCEL_PRESENT" as const,
-      button: "Simulate parcel presence",
+      button: "Put the parcel inside",
     },
     close: {
       title: "Close the box door",
       detail: "Close it by hand. Wait for delivery confirmation.",
       event: "DOOR_CLOSED" as const,
-      button: "Simulate manual door closing",
+      button: "Close the practice door",
     },
   }
   const action =
@@ -215,28 +218,13 @@ export default function CourierDeliveryApp() {
           {step === "verify" ? (
             <>
               <p className="courier-instruction">
-                Enter the parcel identifier to request temporary delivery
-                access.
+                Enter the tracking number the resident registered for practice.
               </p>
-              {rehearsal && (
-                <div className="mt-4 grid gap-2">
-                  <p className="text-sm text-muted">Rehearsal only. Use <strong>Rehearsal QR</strong> in the launcher, then upload the unregistered card first and the registered card second. No physical lock will move.</p>
-                  <label className="grid gap-1 text-sm font-medium">
-                    Upload a practice QR card (PNG)
-                    <input type="file" accept="image/png,.png" disabled={busy}
-                      onChange={(event) => {
-                        const file = event.currentTarget.files?.[0]
-                        event.currentTarget.value = ""
-                        if (file) void submitVerification(() => courierApi.verifyQr(file))
-                      }} />
-                  </label>
-                </div>
-              )}
               <form className="mt-6 grid gap-5" onSubmit={verify}>
-                <Field label="Parcel identifier">
+                <Field label="Tracking number">
                   <input
                     className="field-input mono"
-                    autoFocus
+                    disabled={busy}
                     required
                     maxLength={128}
                     autoComplete="off"
@@ -259,10 +247,32 @@ export default function CourierDeliveryApp() {
                     {error}
                   </Alert>
                 )}
-                <Button type="submit" disabled={busy}>
-                  {busy ? "Verifying…" : "Verify and request access"}
+                <Button type="submit" disabled={busy} aria-busy={busy && !checkingCard}>
+                  {busy && !checkingCard ? "Checking…" : "Check tracking number"}
                 </Button>
               </form>
+              {deviceMode === "MOCK" && (
+                <div className="mt-4 grid gap-3 text-center">
+                  <div className="flex items-center gap-3 text-sm text-muted">
+                    <span className="h-px flex-1 bg-border" />or<span className="h-px flex-1 bg-border" />
+                  </div>
+                  <input ref={cardInput} type="file" accept="image/png,.png" hidden disabled={busy}
+                    onChange={(event) => {
+                      const file = event.currentTarget.files?.[0]
+                      event.currentTarget.value = ""
+                      if (file) void submitVerification(() => courierApi.verifyQr(file), true)
+                    }} />
+                  <Button variant="secondary" className="practice-qr-button" disabled={busy}
+                    aria-busy={checkingCard} aria-describedby="practice-card-hint" onClick={() => cardInput.current?.click()}>
+                    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+                      strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                      <path d="M12 16V3m-5 5 5-5 5 5M4 15v4a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-4" />
+                    </svg>
+                    {checkingCard ? "Checking QR card…" : "Choose practice QR card"}
+                  </Button>
+                  <p id="practice-card-hint" className="text-sm text-muted">Select the PNG file the box owner sent you. It will be checked automatically.</p>
+                </div>
+              )}
             </>
           ) : (
             <>
@@ -317,16 +327,16 @@ export default function CourierDeliveryApp() {
                       </p>
                       {source === "MOCK" && (
                         <div className="mt-5 border-t border-border pt-4">
-                          <span className="dev-label">Development simulation</span>
+                          <span className="dev-label">Practice delivery</span>
                           <p className="text-xs text-muted mb-3">
-                            Simulated sensor event; no physical device is connected.
+                            Close the practice door before trying again.
                           </p>
                           <Button
                             variant="secondary"
                             disabled={busy}
                             onClick={() => sendEvent("DOOR_CLOSED")}
                           >
-                            {busy ? "Processing…" : "Simulate manual door closing"}
+                            {busy ? "Processing…" : "Close the practice door"}
                           </Button>
                         </div>
                       )}
@@ -369,11 +379,10 @@ export default function CourierDeliveryApp() {
                           {source === "MOCK" && (
                             <div className="mt-5 border-t border-border pt-4">
                               <span className="dev-label">
-                                Development simulation
+                                Practice delivery
                               </span>
                               <p className="text-xs text-muted mb-3">
-                                Simulated sensor events; no physical device is
-                                connected.
+                                Follow each step on screen. No real door will open.
                               </p>
                               <Button
                                 variant="secondary"
@@ -389,7 +398,7 @@ export default function CourierDeliveryApp() {
                                     disabled={busy}
                                     onClick={() => sendEvent("DOOR_CLOSED")}
                                   >
-                                    Simulate manual door closing
+                                    Close the practice door
                                   </Button>
                                 </div>
                               )}
@@ -431,7 +440,7 @@ export default function CourierDeliveryApp() {
           ))}
         </ol>
         <p className="courier-footer">
-          No Courier account is required. The parcel identifier verifies a parcel record.
+          You don’t need an account to deliver a parcel.
         </p>
       </div>
     </main>

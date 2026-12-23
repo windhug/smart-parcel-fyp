@@ -53,7 +53,11 @@ async function waitForPublicPage(publicOrigin, checkId, signal) {
 }
 
 async function main() {
-  const [databasePath, ownerId] = process.argv.slice(2);
+  const [runMode, databaseOrRun, ownerId] = process.argv.slice(2);
+  if (!["Live", "Rehearsal"].includes(runMode) || !databaseOrRun) {
+    throw new Error("Start sharing from the Parcel Guardian window.");
+  }
+  const rehearsalId = runMode === "Rehearsal" ? databaseOrRun : undefined;
   const tailscale = join(process.env.ProgramFiles ?? "C:/Program Files", "Tailscale", "tailscale.exe");
   if (!existsSync(tailscale)) throw new Error("Install and sign in to Tailscale on this computer to start HTTPS sharing.");
   const runStatus = args => {
@@ -69,13 +73,21 @@ async function main() {
     throw new Error("Tailscale already has an HTTPS service on port 443. Its settings were left in place.");
   }
   const mode = await fetch(`${appOrigin}/api/courier/device-mode`, { signal: AbortSignal.timeout(3_000) });
-  if (!mode.ok || (await mode.json()).mode !== "DEVICE") throw new Error("Start Live Box before sharing.");
+  if (!mode.ok || (await mode.json()).mode !== (rehearsalId ? "MOCK" : "DEVICE")) {
+    throw new Error("The website has changed. Stop the demo and start your chosen mode again.");
+  }
+  if (rehearsalId) {
+    const health = await fetch(`${appOrigin}/health`, { signal: AbortSignal.timeout(3_000) });
+    if (!health.ok || (await health.json()).rehearsalId !== rehearsalId) {
+      throw new Error("This practice session has ended. Start Rehearsal again.");
+    }
+  }
 
   const publicOrigin = `https://${host.toLowerCase()}`;
   const inviteKey = savedInvite();
   const checkId = randomBytes(16).toString("hex");
-  const ownerEmail = readOwnerEmail(databasePath, ownerId);
-  const bridge = createGuardianShareProxy({ publicOrigin, inviteKey, ownerEmail, checkId });
+  const ownerEmail = rehearsalId ? undefined : readOwnerEmail(databaseOrRun, ownerId);
+  const bridge = createGuardianShareProxy({ publicOrigin, inviteKey, ownerEmail, checkId, rehearsalId });
   bridge.listen(bridgePort, loopback);
   await once(bridge, "listening");
   const control = new AbortController();

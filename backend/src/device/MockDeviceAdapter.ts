@@ -8,11 +8,13 @@ import type {
 export type MockDeviceAdapterOptions = {
   initialState?: Partial<DeviceSnapshot>;
   now?: () => Date;
+  rehearsal?: boolean;
 };
 
 export class MockDeviceAdapter implements DeviceAdapter {
   readonly source = "MOCK" as const;
   private readonly now: () => Date;
+  private readonly rehearsal: boolean;
   private readonly handledCommandIds = new Set<string>();
   private state: DeviceSnapshot;
   private manualPulse: ReturnType<typeof setTimeout> | null = null;
@@ -21,6 +23,7 @@ export class MockDeviceAdapter implements DeviceAdapter {
 
   constructor(options: MockDeviceAdapterOptions = {}) {
     this.now = options.now ?? (() => new Date());
+    this.rehearsal = options.rehearsal === true;
     this.state = {
       source: this.source,
       connectionStatus: "UNKNOWN",
@@ -35,6 +38,15 @@ export class MockDeviceAdapter implements DeviceAdapter {
   }
 
   async readState(): Promise<DeviceSnapshot> {
+    // The running rehearsal is the simulated device. Report its current state
+    // on demand even after a pause, without changing the door or parcel.
+    if (this.rehearsal && this.state.connectionStatus === "CONNECTED" && this.state.observedAt) {
+      const at = this.now();
+      if (at.getTime() - this.state.receivedAt.getTime() >= 30_000) {
+        this.state.observedAt = at;
+        this.state.receivedAt = at;
+      }
+    }
     return {
       ...this.state,
       doorOpenedAt: this.doorOpenedAt,
@@ -104,6 +116,8 @@ export class MockDeviceAdapter implements DeviceAdapter {
       case "RELOCK":
         this.state.lockState = "LOCKED";
         break;
+      case "CONSOLE_UNLOCK":
+        return this.reject(command.commandId, "INVALID_COMMAND");
       case "MANUAL_UNLOCK":
         if (this.state.doorState !== "CLOSED" || this.state.lockState !== "LOCKED" || this.manualPulse ||
             this.state.parcelPresent === null || this.state.parcelPresent !== command.expectedParcelPresent) {

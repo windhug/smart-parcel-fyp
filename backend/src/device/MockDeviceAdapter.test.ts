@@ -50,3 +50,23 @@ test("mock device rejects expired commands", async () => {
   assert.equal(result.status, "REJECTED");
   assert.equal("reason" in result ? result.reason : undefined, "EXPIRED");
 });
+
+test("only an active launcher rehearsal reports the simulated state after an idle pause", async () => {
+  let at = new Date("2026-12-14T04:00:00Z");
+  const now = () => at;
+  const practice = new MockDeviceAdapter({ now, rehearsal: true });
+  const ordinary = new MockDeviceAdapter({ now });
+  for (const adapter of [practice, ordinary]) {
+    adapter.setState({ connectionStatus: "CONNECTED", doorState: "CLOSED", lockState: "LOCKED", parcelPresent: true });
+  }
+  const original = at;
+  at = new Date(+at + 180_000);
+  const current = await practice.readState();
+  assert.deepEqual(current.receivedAt, at);
+  assert.equal(current.parcelPresent, true);
+  assert.equal(current.lockState, "LOCKED");
+  assert.deepEqual((await ordinary.readState()).receivedAt, original);
+  practice.setState({ connectionStatus: "DISCONNECTED" });
+  at = new Date(+at + 180_000);
+  assert.notDeepEqual((await practice.readState()).receivedAt, at);
+});

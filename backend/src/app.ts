@@ -1,4 +1,6 @@
 import express, { type Express } from "express";
+import { readFile } from "node:fs/promises";
+import { join } from "node:path";
 import type { PrismaClient } from "./generated/prisma/client.js";
 import { prisma } from "./lib/prisma.js";
 import { MockDeviceAdapter } from "./device/MockDeviceAdapter.js";
@@ -40,6 +42,8 @@ export type AppDependencies = {
   telegramLinks?: TelegramLinks;
   passwordResetDelivery?: PasswordResetDelivery;
   boxOwnerResidentId?: string;
+  consoleKey?: string;
+  localConsoleEnabled?: boolean;
   requireDeliveryQr?: boolean;
   courierCameraDisabled?: boolean;
 };
@@ -66,12 +70,24 @@ export function createApp(dependencies: AppDependencies = {}): Express {
     process.env.ENABLE_MOCK_DEVICE_EVENTS,
   );
   const rawDeviceAdapter = dependencies.deviceAdapter ?? (
-    allowMockDeviceEvents ? new MockDeviceAdapter({ now }) : new NotConfiguredDeviceAdapter(now)
+    allowMockDeviceEvents ? new MockDeviceAdapter({ now, rehearsal: !!dependencies.rehearsalId }) : new NotConfiguredDeviceAdapter(now)
   );
   const mockDeviceAdapter = rawDeviceAdapter instanceof MockDeviceAdapter ? rawDeviceAdapter : null;
+  const rehearsalId = mockDeviceAdapter && allowMockDeviceEvents ? dependencies.rehearsalId : undefined;
+  if (rehearsalId && !/^[a-f0-9]{32}$/.test(rehearsalId)) throw new Error("Invalid rehearsal ID.");
   const deviceAdapter = new DeviceStateBoundary(rawDeviceAdapter, database, now, deviceStateFreshnessMs);
 
   app.disable("x-powered-by");
+  // A stale page or bridge must never apply practice actions to a replacement server.
+  app.use("/api", (request, response, next) => {
+    const run = request.get("x-guardian-rehearsal");
+    if ((run !== undefined && run !== rehearsalId) ||
+        (request.get("x-guardian-live-share") && rawDeviceAdapter.source !== "DEVICE")) {
+      sendApiError(response, 409, "MODE_CHANGED", "This session ended. Reopen the website to continue.");
+      return;
+    }
+    next();
+  });
   if (rawDeviceAdapter.source === "DEVICE") {
     app.use("/api", (request, response, next) => {
       const origin = request.get("origin");
@@ -95,7 +111,7 @@ export function createApp(dependencies: AppDependencies = {}): Express {
   app.get("/health", (_request, response) => {
     response.status(200).json({
       status: "ok",
-      ...(mockDeviceAdapter && dependencies.rehearsalId ? { rehearsalId: dependencies.rehearsalId } : {}),
+      ...(rehearsalId ? { rehearsalId } : {}),
     });
   });
 
@@ -125,8 +141,12 @@ export function createApp(dependencies: AppDependencies = {}): Express {
     doorOpenTimeoutMs,
     checkDoorTimeout: () => doorOpenMonitor.checkOnce(),
   }, deliveryQr));
+  const boxOwner = createBoxOwnerControls(database, deviceAdapter, now, deliveryQr,
+    dependencies.boxOwnerResidentId ?? process.env.GUARDIAN_BOX_OWNER_ID, dependencies.consoleKey);
+  if (dependencies.localConsoleEnabled && rawDeviceAdapter.source === "DEVICE" && dependencies.consoleKey) {
+    app.post("/api/local-console/:action", boxOwner.localControl);
+  }
   app.use("/api", requireResident(database, now, secureCookie));
-  const boxOwner = createBoxOwnerControls(database, deviceAdapter, now, deliveryQr, dependencies.boxOwnerResidentId ?? process.env.GUARDIAN_BOX_OWNER_ID);
   app.use("/api/box-owner", boxOwner.router);
   app.delete("/api/parcels/:parcelId", (request, response) => boxOwner.deleteOwnParcel(request.params.parcelId, response));
   app.use("/api", createCollectionRouter({
@@ -182,8 +202,13 @@ export function createApp(dependencies: AppDependencies = {}): Express {
   if (dependencies.webRoot) {
     const webRoot = dependencies.webRoot;
     app.use(express.static(webRoot, { index: false, redirect: false, dotfiles: "ignore" }));
-    app.get(["/", "/courier"], (_request, response) => {
+    app.get(["/", "/courier"], async (_request, response) => {
       response.setHeader("Cache-Control", "no-store");
+      if (rehearsalId) {
+        const page = await readFile(join(webRoot, "index.html"), "utf8");
+        response.type("html").send(page.replace("</head>", `<meta name="guardian-practice" content="${rehearsalId}"></head>`));
+        return;
+      }
       response.sendFile("index.html", { root: webRoot });
     });
   }

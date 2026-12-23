@@ -87,7 +87,14 @@ const pw = require("playwright")
           return route.abort()
         }
         if (req.method() !== "GET") writes.push(p)
-        if (p === "/api/courier/device-mode") return send({ mode: "DEVICE" })
+        if (p === "/api/courier/device-mode") return send({ mode: d.source })
+        if (p === "/api/courier/verify-qr" && d.source === "MOCK") {
+          return send({
+            delivery: { trackingNumber: parcel.trackingNumber },
+            session: { id, expiresAt: new Date(Date.now() + 60000).toISOString() },
+            box: { source: "MOCK", state: "UNLOCKED" },
+          })
+        }
         if (p === "/api/courier/delivery-qr") {
           attempts.push(req.postDataJSON().requestId)
           if (attempts.length === 1) return route.abort()
@@ -206,6 +213,8 @@ const pw = require("playwright")
         console.log("PASS: expired account data removed")
         await page.goto("http://localhost:59021/courier")
         await page.locator('input[name="trackingNumber"]').fill("UAT-3489")
+        const chooseCard = page.getByRole("button", { name: "Choose practice QR card" })
+        assert.equal(await chooseCard.count(), 0)
         await click("Show delivery QR")
         await find("We didn’t receive")
         await click("Show delivery QR")
@@ -241,6 +250,25 @@ const pw = require("playwright")
           "PASS: retry key, stale instructions hidden, reconnect, refresh, completion, no extra writes",
           writes,
         )
+        d.source = "MOCK"
+        await page.reload()
+        await chooseCard.waitFor()
+        await width()
+        assert.equal(await page.locator('input[type="file"]:visible').count(), 0)
+        assert((await chooseCard.boundingBox()).height >= 44)
+        const [picker] = await Promise.all([
+          page.waitForEvent("filechooser"),
+          chooseCard.click(),
+        ])
+        await picker.setFiles({
+          name: "practice.png",
+          mimeType: "image/png",
+          buffer: Buffer.from("89504e470d0a1a0a", "hex"),
+        })
+        await find("Open the practice door")
+        assert.deepEqual(writes.slice(4), ["/api/courier/verify-qr"])
+        assert.deepEqual(errors, [])
+        console.log("PASS: practice-only file picker submits once")
       } catch (e) {
         console.error(
           e,

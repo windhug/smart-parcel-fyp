@@ -1,4 +1,6 @@
 import assert from "node:assert/strict";
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { createServer } from "node:http";
@@ -269,6 +271,57 @@ test("measured empty echoes confirm different parcel heights and leave unfamilia
   assert.equal((await h.board.readState()).parcelPresent, null);
 });
 
+test("inspection does not infer parcel presence and requires board support when there is no echo", async () => {
+  const sent: string[] = [];
+  const board: SerialGuardianAdapter = new SerialGuardianAdapter(message => {
+    sent.push(message);
+    board.ingest("PG_ACK 5000");
+  }, calibration);
+  const inspect = () => board.executeCommand({ action: "CONSOLE_UNLOCK", commandId: randomUUID(),
+    accessSessionId: "test", expiresAt: new Date(Date.now() + 5000) });
+  board.ingest("PG_TIMING_V1 pulse_ms=5000 cooldown_ms=0 state=NO_ECHO");
+  board.ingest("PG1 1 0 CLOSED NO_ECHO OFF 0");
+  assert.equal((await board.readState()).inspectionNeedsFirmware, true);
+  assert.equal((await inspect()).status, "REJECTED");
+  board.ingest("PG_CAPS_V1 inspection=1");
+  assert.equal((await board.readState()).unlockReady, false);
+  assert.equal((await board.readState()).inspectionReady, true);
+  for (const action of ["MANUAL_UNLOCK", "UNLOCK"] as const) {
+    assert.equal((await board.executeCommand({ action, expectedParcelPresent: false, commandId: randomUUID(),
+      accessSessionId: "test", expiresAt: new Date(Date.now() + 5000) })).status, "REJECTED");
+  }
+  assert.equal((await inspect()).status, "ACKNOWLEDGED");
+  assert.equal((await board.readState()).parcelPresent, null);
+  assert.equal((await inspect()).status, "REJECTED");
+  board.ingest("PG1 2 1 OPEN DOOR_NOT_CLOSED OFF 0");
+  assert.equal((await inspect()).status, "REJECTED");
+  board.ingest("PG1 3 1 CLOSED COOLDOWN OFF 0");
+  assert.equal((await inspect()).status, "REJECTED");
+  board.disconnect();
+  assert.equal((await inspect()).status, "UNAVAILABLE");
+  assert.deepEqual(sent, ["inspect"]);
+});
+
+test("console inspection never retries a refusal or accepts an acknowledgement after the door opens", async () => {
+  for (const refusal of [true, false]) {
+    const sent: string[] = [];
+    const board: SerialGuardianAdapter = new SerialGuardianAdapter(message => {
+      sent.push(message);
+      if (refusal) board.ingest("PG_REFUSED NO_ECHO");
+      else {
+        board.ingest("PG1 2 1 OPEN DOOR_NOT_CLOSED OFF 0");
+        board.ingest("PG_ACK 5000");
+      }
+    }, calibration);
+    board.ingest("PG_TIMING_V1 pulse_ms=5000 cooldown_ms=0 state=READY");
+    board.ingest("PG1 1 0 CLOSED READY OFF 3416");
+    const result = await board.executeCommand({ action: "CONSOLE_UNLOCK", commandId: randomUUID(),
+      accessSessionId: "test", expiresAt: new Date(Date.now() + 5000) });
+    assert.notEqual(result.status, "ACKNOWLEDGED");
+    assert.deepEqual(sent, ["pulse"]);
+  }
+});
+
 test("with the camera unavailable, only the local owner can unlock or mute and Courier stays paused", async t => {
   const h = fixture();
   h.raw("PG_CAPS_V1 mute=1");
@@ -279,7 +332,8 @@ test("with the camera unavailable, only the local owner can unlock or mute and C
   })));
   const [owner, other] = people;
   const ids = people.map(person => person.id);
-  const app = createApp({ deviceAdapter: h.board, telegramSender: telegram, now: h.now,
+  const consoleKey = randomUUID();
+  const app = createApp({ deviceAdapter: h.board, telegramSender: telegram, now: h.now, consoleKey,
     boxOwnerResidentId: owner.id, sessionCookieSecure: false, requireDeliveryQr: true, courierCameraDisabled: true });
   const server = createServer(app).listen(0, "127.0.0.1");
   await once(server, "listening");
@@ -301,6 +355,10 @@ test("with the camera unavailable, only the local owner can unlock or mute and C
     return response.headers.get("set-cookie")!.split(";", 1)[0];
   };
   const ownerCookie = await login(owner.email), otherCookie = await login(other.email);
+  const inspect = (cookie = ownerCookie, headers: Record<string,string> = {}) =>
+    fetch(base + "/box-owner/unlock", { method: "POST",
+      headers: { cookie, "content-type": "application/json", "x-guardian-console": consoleKey, ...headers },
+      body: JSON.stringify({ purpose: "OWNER_CONSOLE" }) });
   const control = (cookie: string, action: "unlock" | "mute") =>
     fetch(base + "/box-owner/" + action, { method: "POST", headers: { cookie } });
   h.frames(3);
@@ -339,11 +397,195 @@ test("with the camera unavailable, only the local owner can unlock or mute and C
   await prisma.accessSession.create({ data: { parcelId: parcel.id, residentId: owner.id,
     type: "COLLECTION", status: "ACTIVE", expiresAt: new Date(h.now().getTime() + 30_000) } });
   assert.equal((await control(ownerCookie, "unlock")).status, 409);
+  assert.equal((await inspect()).status, 409, "active collection");
   await prisma.accessSession.deleteMany({ where: { parcelId: parcel.id } });
   h.tick(2_000);
   assert.equal((await control(ownerCookie, "unlock")).status, 409);
+  assert.equal((await inspect()).status, 409, "stale telemetry");
+  h.frames(3, "CLOSED", "READY", 3416);
+  assert.equal((await control(ownerCookie, "unlock")).status, 409, "web control still checks contents");
+  assert.equal((await inspect(otherCookie)).status, 403);
+  assert.equal((await inspect(ownerCookie, { "x-guardian-console": randomUUID() })).status, 403);
+  assert.equal((await inspect(ownerCookie, { "x-guardian-live-share": "1" })).status, 403);
+  assert.equal((await inspect(ownerCookie, { origin: "http://127.0.0.1:3000" })).status, 403);
   assert.equal(h.writes(), 1);
+  assert.equal((await inspect()).status, 200);
+  assert.equal(h.writes(), 2);
+  assert.equal((await prisma.parcel.findUniqueOrThrow({ where: { id: parcel.id } })).status, "PENDING");
+  assert.equal(h.board.activeCycleId, undefined);
+  assert.equal(await prisma.auditLog.count({ where: { actorResidentId: owner.id,
+    eventType: "BOX_OWNER_MANUAL_UNLOCK", details: { contains: "OWNER_CONSOLE" } } }), 1);
 });
+
+test("Windows console uses a private owner session and the simulated PG1 command guards",
+  { skip: process.platform !== "win32" }, async t => {
+    const h = fixture(0, { emptyBaselineCm: [17.73, 17.75, 19.02, 20.31, 20.32].flatMap(x => [x,x,x]) });
+    h.raw("PG_CAPS_V1 mute=1");
+    const password = randomUUID();
+    const consoleKey = randomUUID();
+    const passwordHash = await bcrypt.hash(password, 4);
+    const residents = await Promise.all(["owner", "guest"].map(fullName => prisma.resident.create({
+      data: { email: `${randomUUID()}@example.test`, fullName, passwordHash },
+    })));
+    const ids = residents.map(person => person.id);
+    const app = createApp({ deviceAdapter: h.board, now: h.now, telegramSender: telegram, consoleKey,
+      boxOwnerResidentId: ids[0], sessionCookieSecure: false, requireDeliveryQr: true, courierCameraDisabled: true });
+    const server = createServer(app).listen(0, "127.0.0.1");
+    t.after(async () => {
+      await new Promise<void>(resolve => server.close(() => resolve()));
+      await prisma.auditLog.deleteMany({ where: { actorResidentId: { in: ids } } });
+      await prisma.residentSession.deleteMany({ where: { residentId: { in: ids } } });
+      await prisma.resident.deleteMany({ where: { id: { in: ids } } });
+    });
+    await once(server, "listening");
+    const address = server.address();
+    assert.ok(address && typeof address !== "string");
+    const run = async (action: string) => {
+      const result = await promisify(execFile)("powershell.exe", ["-NoProfile", "-NonInteractive",
+        "-ExecutionPolicy", "Bypass", "-Command", `
+        $ErrorActionPreference='Stop'
+        Add-Type -AssemblyName System.Net.Http
+        . ./scripts/guardian-console-controls.ps1
+        $script:consoleKey=$env:PG_TEST_CONSOLE_KEY
+        $browserUrl='http://127.0.0.1:${address.port}'
+        $jobs=@{Server=@{Process=@{HasExited=$false}}}
+        $script:mode='Live'; $script:announced=$true
+        function Set-LaunchStatus($title,$detail) { $script:result=$title }
+        function Log($message) {}
+        try {
+          Connect-ConsoleOwner $env:PG_TEST_USER $env:PG_TEST_PASSWORD
+          throw 'Guest was allowed'
+        } catch { if ($_.Exception.Message -notlike 'Only the box owner*') { throw } }
+        if ($script:ownerClient) { throw 'Guest retained a session' }
+        Connect-ConsoleOwner $env:PG_TEST_OWNER $env:PG_TEST_PASSWORD
+        $script:mode='Rehearsal'
+        Start-ConsoleOwnerRequest unlock
+        if ($script:ownerRequest) { throw 'Practice sent a command' }
+        $script:mode='Live'
+        if ('${action}' -eq 'card') {
+          $camera=[pscustomobject]@{name='camera'}
+          Complete-OwnerCardTest $camera
+          if ($script:ownerRequest) { throw 'Unarmed camera issued a command' }
+          $script:cardTest=@{camera=$camera;server=$jobs.Server;client=$script:ownerClient;clock=@{Elapsed=[timespan]::FromSeconds(30)}}
+          Complete-OwnerCardTest $camera
+          if ($script:ownerRequest -or $script:cardTest) { throw 'Expired camera test accepted' }
+          $script:cardTest=@{camera=$camera;server=$jobs.Server;client=$script:ownerClient;clock=[Diagnostics.Stopwatch]::StartNew()}
+          Complete-OwnerCardTest ([pscustomobject]@{name='unrelated'})
+          if ($script:ownerRequest) { throw 'Other camera job issued a command' }
+          Complete-OwnerCardTest $camera
+          if ($script:cardTest) { throw 'Camera test remained active' }
+          Complete-OwnerCardTest $camera
+        } else {
+          Start-ConsoleOwnerRequest ${action}
+          Start-ConsoleOwnerRequest ${action}
+        }
+        if (!$script:ownerRequest.task.Wait(6000)) { throw 'Missing response' }
+        Receive-ConsoleOwnerResult
+        Disconnect-ConsoleOwner
+        Write-Output $script:result
+      `], { timeout: 20_000, windowsHide: true, env: { ...process.env, PG_TEST_USER: residents[1].email,
+        PG_TEST_OWNER: residents[0].email, PG_TEST_PASSWORD: password, PG_TEST_CONSOLE_KEY: consoleKey } });
+      return result.stdout.trim();
+    };
+    for (const echo of [3416,3415,3416,3415,3416,3417,3417,3416,3415,3415,3416,3416,3415,3415,3415,3416,
+      3416,3416,3416,3439,3415,3416,3415,3417,3415,3416,3439,3416,3416,3417,3416,3416]) {
+      h.frames(1, "CLOSED", "READY", echo);
+    }
+    assert.equal((await h.board.readState()).parcelPresent, null);
+    assert.equal(await run("card"), "Box control not confirmed");
+    assert.equal(h.writes(), 0);
+    assert.match(await run("unlock"), /^Unlock confirmed/);
+    assert.equal(h.writes(), 1);
+    h.open();
+    h.frames(1, "OPEN", "DOOR_NOT_CLOSED", 0, "ON");
+    assert.equal(await run("mute"), "Buzzer off");
+    assert.equal(h.mutes(), 1);
+    assert.equal(await run("unlock"), "Box control not confirmed");
+    assert.equal(h.writes(), 1);
+    h.frames(3, "CLOSED", "READY", 500);
+    assert.equal(await run("card"), "Box control not confirmed");
+    assert.equal(h.writes(), 1);
+    h.frames(3);
+    assert.match(await run("card"), /^Unlock confirmed/);
+    assert.equal(h.writes(), 2);
+    assert.equal(await prisma.auditLog.count({ where: { actorResidentId: ids[0], eventType: "BOX_OWNER_MANUAL_UNLOCK",
+      details: { contains: "OWNER_CARD_TEST" } } }), 1);
+    assert.equal(await prisma.accessSession.count({ where: { residentId: ids[0] } }), 0);
+    assert.equal(await prisma.residentSession.count({ where: { residentId: { in: ids } } }), 0);
+  });
+
+test("trusted Windows console controls use the live run key without a resident login",
+  { skip: process.platform !== "win32" }, async t => {
+    const h = fixture();
+    h.raw("PG_CAPS_V1 mute=1");
+    const owner = await prisma.resident.create({ data: { email: randomUUID() + "@example.test",
+      fullName: "Console test", passwordHash: await bcrypt.hash(randomUUID(), 4) } });
+    const consoleKey = randomUUID();
+    const app = createApp({ deviceAdapter: h.board, now: h.now, telegramSender: telegram,
+      boxOwnerResidentId: owner.id, consoleKey, localConsoleEnabled: true, sessionCookieSecure: false });
+    const server = createServer(app).listen(0, "127.0.0.1");
+    await once(server, "listening");
+    const addr = server.address();
+    assert.ok(addr && typeof addr !== "string");
+    const base = "http://127.0.0.1:" + addr.port;
+    const logFilter = { actorType: "LOCAL_CONSOLE", createdAt: { gte: new Date(Date.now() - 1000) } };
+    t.after(async () => {
+      await new Promise<void>(resolve => server.close(() => resolve()));
+      await prisma.auditLog.deleteMany({ where: logFilter });
+      await prisma.resident.delete({ where: { id: owner.id } });
+    });
+    const post = (path: string, headers: Record<string, string> = {}) => fetch(base + "/api/" + path, {
+      method: "POST", headers: { ...headers, "content-type": "application/json" },
+      body: JSON.stringify({ purpose: "OWNER_CONSOLE" }),
+    });
+    h.frames(3);
+    const key = { "x-guardian-console": consoleKey };
+    const invalidHeaders: Record<string, string>[] = [{}, { "x-guardian-console": "wrong" }, { ...key, cookie: "test=1" },
+      { ...key, origin: "http://localhost:3000" }, { ...key, "x-guardian-live-share": "1" }];
+    for (const invalid of invalidHeaders) {
+      assert.equal((await post("local-console/unlock", invalid)).status, 403);
+    }
+    assert.equal((await post("box-owner/unlock", key)).status, 401);
+    assert.equal((await post("local-console/management", key)).status, 404);
+    assert.equal(h.writes(), 0);
+    const run = async (action: "unlock" | "mute" | "card") => {
+      const result = await promisify(execFile)("powershell.exe", ["-NoProfile", "-NonInteractive",
+        "-ExecutionPolicy", "Bypass", "-Command", `
+        $ErrorActionPreference='Stop'
+        Add-Type -AssemblyName System.Net.Http
+        . ./scripts/guardian-console-controls.ps1
+        $script:consoleKey=$env:PG_TEST_CONSOLE_KEY
+        $script:localConsole=$true
+        $browserUrl='http://127.0.0.1:${addr.port}'
+        $jobs=@{Server=@{Process=@{HasExited=$false}}}
+        $script:mode='Live'; $script:announced=$true
+        function Set-LaunchStatus($title,$detail) { $script:result=$title }
+        function Log($message) {}
+        function Show-ConsoleOwnerLogin { throw 'Sign-in dialog requested' }
+        if (!(Confirm-ConsoleAccess)) { throw 'Expected local access' }
+        Start-ConsoleOwnerRequest ${action === "card" ? "unlock -CardTest" : action}
+        if (!$script:ownerRequest.task.Wait(6000)) { throw 'Missing reply' }
+        Receive-ConsoleOwnerResult
+        Disconnect-ConsoleOwner
+        Write-Output $script:result
+      `], { timeout: 20_000, windowsHide: true, env: { ...process.env, PG_TEST_CONSOLE_KEY: consoleKey } });
+      return result.stdout.trim();
+    };
+    h.frames(3, "CLOSED", "NO_ECHO", 0);
+    assert.equal(await run("unlock"), "Box control not confirmed");
+    assert.equal(h.writes(), 0);
+    h.frames(3, "CLOSED", "READY", 3416);
+    assert.match(await run("unlock"), /^Unlock confirmed/);
+    h.open();
+    h.frames(1, "OPEN", "DOOR_NOT_CLOSED", 0, "ON");
+    assert.equal(await run("mute"), "Buzzer off");
+    h.frames(3);
+    assert.match(await run("card"), /^Unlock confirmed/);
+    assert.equal(h.writes(), 2);
+    assert.equal(h.mutes(), 1);
+    assert.equal(await prisma.residentSession.count({ where: { residentId: owner.id } }), 0);
+    assert.equal(await prisma.auditLog.count({ where: { ...logFilter, actorResidentId: null } }), 3);
+  });
 
 test("owner recovery removes the selected parcel from workflows without issuing any device command", async t => {
   const h = fixture();

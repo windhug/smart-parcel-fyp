@@ -217,10 +217,9 @@ export default function CollectionPanel({
             </ol>
             {mockControlsEnabled ? (
               <div className="border-t border-border pt-4">
-                <span className="dev-label">Development simulation</span>
+                <span className="dev-label">Practice pickup</span>
                 <p className="text-xs text-muted mb-3">
-                  These buttons simulate sensor events. Close the door manually
-                  in the physical prototype.
+                  Follow each step on screen. No real door will open.
                 </p>
                 {step === 0 && (
                   <Button
@@ -228,7 +227,7 @@ export default function CollectionPanel({
                     disabled={busy}
                     onClick={() => onEvent(session.id, "DOOR_OPEN")}
                   >
-                    {busy ? "Processing…" : "Simulate manual door opening"}
+                    {busy ? "Processing…" : "Open the practice door"}
                   </Button>
                 )}
                 {step === 1 && (
@@ -237,7 +236,7 @@ export default function CollectionPanel({
                     disabled={busy}
                     onClick={() => onEvent(session.id, "PARCEL_REMOVED")}
                   >
-                    {busy ? "Processing…" : "Simulate parcel removal"}
+                    {busy ? "Processing…" : "Take the parcel out"}
                   </Button>
                 )}
                 {step === 2 && (
@@ -248,7 +247,7 @@ export default function CollectionPanel({
                   >
                     {busy
                       ? "Processing…"
-                      : "Simulate manual door closing and relock"}
+                      : "Close the practice door"}
                   </Button>
                 )}
               </div>
@@ -267,13 +266,13 @@ export default function CollectionPanel({
             </Alert>
             {mockControlsEnabled && (
               <div className="mt-4 border-t border-border pt-4">
-                <span className="dev-label">Development simulation</span>
+                <span className="dev-label">Practice pickup</span>
                 <Button
                   variant="secondary"
                   disabled={busy}
                   onClick={() => onEvent(session.id, "DOOR_CLOSED")}
                 >
-                  {busy ? "Processing…" : "Simulate manual door closing and relock"}
+                  {busy ? "Processing…" : "Close the practice door"}
                 </Button>
               </div>
             )}
@@ -284,7 +283,9 @@ export default function CollectionPanel({
               Tap Unlock again when you’re ready. Pull the front door open within five seconds.
             </Alert> : retryPickup && canStart ? <Alert title="The box still detects a parcel">
               Your parcel is still waiting for pickup. Unlock the box again to take it.
-            </Alert> : canStart ? <p className="text-sm">Stand next to the box before tapping Unlock. Take your parcel, then close the door.</p> : (
+            </Alert> : canStart ? <p className="text-sm">{mockControlsEnabled
+              ? "Tap Unlock to start your practice pickup, then follow the steps on screen."
+              : "Stand next to the box before tapping Unlock. Take your parcel, then close the door."}</p> : (
               <Alert title="Collection access blocked">
                 <ul className="list-disc pl-5 space-y-1">{blockers.map((reason) => <li key={reason}>{reason}</li>)}</ul>
               </Alert>

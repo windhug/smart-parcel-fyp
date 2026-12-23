@@ -5,7 +5,9 @@ import QRCode from "qrcode";
 
 const [runId, destination, mode] = process.argv.slice(2);
 if (!/^[a-f0-9]{32}$/.test(runId ?? "") || !destination) throw new Error("Missing isolated rehearsal run.");
-const base = "http://127.0.0.1:3000";
+const port = Number(process.env.GUARDIAN_REHEARSAL_PORT ?? 3000);
+if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error("Invalid rehearsal port.");
+const base = "http://127.0.0.1:" + port;
 const email = "resident@parcel-guardian.test";
 const password = "PracticeOnly-2026!";
 const trackingNumber = "PG-DEMO-001";

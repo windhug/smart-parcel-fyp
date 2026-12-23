@@ -64,6 +64,7 @@ public static class GuardianSerial {
       while ((line = Console.ReadLine()) != null) {
         if (line == "probe") port.Write("?");
         else if (line == "pulse") port.Write("g");
+        else if (line == "inspect") port.Write("PG_INSPECT\n");
         else if (line == "mute") port.Write("m");
         else throw new ArgumentException("Unsupported Guardian command.");
       }

@@ -1,7 +1,7 @@
 PARCEL GUARDIAN | PRESENTATION QUICK START
 
+On a fresh download, complete the installation in README.md first.
 Double-click "Parcel Guardian.cmd" in the project folder. Keep its window open.
-There is no need to open Codex, PowerShell or a separate server console.
 
 With the box already set up, plug both USB cables into the PC and click
 Start Live Box. The launcher checks the connections and opens Resident.
@@ -9,23 +9,22 @@ For a practice delivery on this PC, click Start Rehearsal instead.
 
 SOFTWARE REHEARSAL (FICTIONAL DATA; NO PHYSICAL HARDWARE)
 1. Click Start Rehearsal. When the Resident website opens, sign in with the
-   sample credentials shown in the launcher:
-   resident@parcel-guardian.test / PracticeOnly-2026!
+   sample credentials shown in the launcher.
    The sample parcel PG-DEMO-001 and a simulated empty, locked box are ready.
 2. Click Open practice QR cards in the launcher. Click Open Courier.
-   Use Upload a practice QR card to try 01-unregistered.png first, then
+   Use Choose practice QR card to try 01-unregistered.png first, then
    02-registered.png. The first must be rejected. For the second, follow the
    simulation buttons for opening, presence and closing.
 3. Return to Resident as the same person. Open PG-DEMO-001, start collection,
    follow the simulation buttons for opening, removal and closing, then
    Confirm collection. The final status is COLLECTED.
-4. Click Stop Demo. Start Rehearsal again for a new clean scenario. It creates
+4. Click Stop practice. Start Rehearsal again for a new clean scenario. It creates
    a new isolated database and does not erase an earlier run. Rehearsal
    never opens a COM port, actuates the door or sends Telegram messages.
 
 
 LIVE BOX: USE THE EXISTING FIRMWARE ON A WINDOWS COMPUTER
-1. Follow the Windows software setup in README.md on the computer that will
+1. Complete the Live Box database setup in README.md on the computer that will
    sit beside the box. For campus use, connect that computer to school Wi-Fi
    and complete the school sign-in there. Both boards communicate over USB.
 2. Keep the lock's 12 V disconnected during the USB and range checks. Close any
@@ -42,13 +41,40 @@ LIVE BOX: USE THE EXISTING FIRMWARE ON A WINDOWS COMPUTER
 
 The Windows computer stays connected while the box is in use.
 
+LIVE BOX CONTROLS ON THE START TAB
+See the live distance in cm on the Live Box card. For a sensor-only
+check, close Arduino Serial Monitor and choose Tools > Show distance (cm).
+Choose Stop distance check before starting Live Box. No echo means the
+sensor could not measure a distance.
+The practice card disappears while Live Box runs. Sign in if prompted.
+On a PC set up for local access, anyone using the unlocked Windows session
+can use the controls. Mute buzzer silences the current opening.
+Unlock for 5 seconds asks for confirmation and leaves parcel history alone.
+Use this button on the PC to inspect the box if it cannot tell whether
+a parcel is inside. Finish any delivery or pickup and close the door first.
+If the sensor stops responding completely, older boards need a firmware
+update for this feature. The website and QR checks remain unchanged.
+Lock the PC before stepping away.
+
+To test the camera and latch with 02-registered.png, empty and close the
+box. Keep the card out of view until ready. Choose Test registered card,
+sign in if prompted and confirm one 5-second release. Stay beside the box.
+Any copy of the sample can trigger that release for 30 seconds. Wait for
+Camera ready, then show the card. Cancel card test ends the wait. This
+records a manual owner action and leaves the parcel status unchanged.
+
+Scan delivery QR starts a real scan for up to two minutes. Use the Courier QR
+for a registered delivery. A successful scan starts a real delivery and can
+send normal notifications. QR read means validation is pending. Wait for
+QR accepted and the opening instruction. Practice cards cannot start a delivery.
+
 BOX-OWNER ACCESS WHEN THE CAMERA IS UNAVAILABLE
 1. Connect the lock board by USB and click Start Live Box. When its check
    passes, the local Resident website can open even if the camera fails.
 2. Sign in as the box owner. On Home, find Guardian Box and click
    Unlock box for 5 seconds. The lock board must report a closed, ready
    box and there must be no active delivery or collection.
-3. Reconnect the camera, then click Stop Demo followed by Start Live Box
+3. Reconnect the camera, then click Stop Live Box followed by Start Live Box
    to restore Courier QR delivery and phone sharing.
 
 LIVE PRESENTATION
@@ -69,7 +95,7 @@ LIVE PRESENTATION
    interval between powered pulses. Use the owning Resident account to start
    pickup. Open, take the parcel, close, wait for the sensor check, then
    Confirm collection.
-5. Click Stop Demo and check that the door is closed. Record a complete
+5. Click Stop Live Box and check that the door is closed. Record a complete
    successful end-to-end run as presentation backup; do not use real addresses,
    passwords or personal participant data in that recording.
 
@@ -81,21 +107,27 @@ WHERE THE DELIVERY QR COMES FROM
   tracking text locally to fill the form. Use HTTPS for live phone camera
   permission, or enter the number by hand.
 
-SHARE THE LIVE WEBSITE WITH TESTERS
-1. On the computer attached to the box, install and sign in to Tailscale and
+SHARE PRACTICE OR LIVE BOX WITH TESTERS
+1. On the computer running Parcel Guardian, install and sign in to Tailscale and
    complete its one-time Funnel setup if prompted. Testers use their browser.
-2. Click Start Live Box and wait for the website to open. Click Share invitation.
+2. Click Start Rehearsal (no USB needed) or Start Live Box (both boards).
+   Wait for the website to open. Click Share invitation.
    From a terminal, Parcel Guardian.cmd --live-share runs the same USB check,
    then starts Live Box and HTTPS sharing after the boards are verified.
-3. When Invitation ready appears, click Copy invitation link. Send that
+3. When the invitation is ready, click Copy invitation link. Send that
    link to your testers. It stays the same on this computer while its
    Tailscale DNS name and local invitation file are kept. They can open it from
    mobile data or any Wi-Fi. Use Courier in the Resident header, or Courier
    delivery on the sign-in page. Use Resident to switch back in the same
-   browser session. The box camera verifies the physical QR at the box.
+   browser session. In Live Box, show the website QR to the box camera.
+   In Practice mode, register a test account and a fictional parcel. Enter
+   the same number in Courier, then follow the buttons to deliver it. Return
+   to the original Resident to collect and confirm. No real door will open.
 4. Keep the computer awake and connected to the internet. Click Stop sharing
-   or Stop Demo when finished. The invitation works again when
-   sharing restarts. Keep the invitation within the test group.
+   or stop the current mode when finished. The invitation works again when
+   sharing restarts. Reopen the full invitation after a mode change.
+   A practice invitation also opens Live Box whenever Live Box is shared.
+   Give it only to trusted testers. Stop sharing when the trial ends.
 5. Sign in as the box owner on the Windows computer. The shared website is
    available to Resident and Courier testers.
 

@@ -1,4 +1,4 @@
-param([switch]$SmokeTest, [switch]$UiSmokeTest, [switch]$StartLiveShare)
+param([switch]$SmokeTest, [switch]$UiSmokeTest, [switch]$StartLiveShare, [switch]$CheckLiveDatabasePath, [switch]$WatchDistance, [switch]$StartLive)
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
@@ -13,7 +13,13 @@ if ($UiSmokeTest) {
     $local=Join-Path ([IO.Path]::GetTempPath()) ('guardian-ui-smoke-' + [guid]::NewGuid().ToString('N'))
 }
 $settingsPath = Join-Path $local 'setup.json'
-$browserUrl = 'http://127.0.0.1:3000'
+$webPort=3000
+if ($SmokeTest -or $UiSmokeTest) {
+    # Smoke runs must never address an existing Live Box server.
+    $probe=[Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback,0)
+    try { $probe.Start(); $webPort=$probe.LocalEndpoint.Port } finally { $probe.Stop() }
+}
+$browserUrl = "http://127.0.0.1:$webPort"
 $psExe = Join-Path $PSHOME 'powershell.exe'
 $nodeExe = (Get-Command node.exe -ErrorAction SilentlyContinue).Source
 $jobs = @{}
@@ -32,6 +38,8 @@ $script:cameraPoll = $null
 $script:nextCameraPoll = [datetime]::MinValue
 $script:autoTicket = $null
 $script:suppressedTicket = $null
+$script:cameraEndingAt = $null
+. (Join-Path $PSScriptRoot 'guardian-console-controls.ps1')
 $script:startingLiveShare = $StartLiveShare -and !$SmokeTest -and !$UiSmokeTest
 $script:liveStartRequested = $false
 $script:readyPoll = $null
@@ -102,9 +110,28 @@ function Get-Database([string]$mode) {
         return (Join-Path $script:rehearsalPath 'rehearsal.db')
     }
     if (!$nodeExe) { throw 'Node.js is missing.' }
-    $result = @(& $nodeExe (Join-Path $PSScriptRoot 'guardian-db-path.mjs'))
-    if ($LASTEXITCODE -or $result.Count -ne 1) { throw 'Could not resolve the local SQLite database.' }
+    if ($env:DATABASE_URL -eq 'file::memory:') {
+        throw 'This window opened with a temporary test database. Close it and double-click Parcel Guardian.cmd in the project folder.'
+    }
+    $problem='Live Box needs a valid database file. Check the database path in backend\.env and reopen Parcel Guardian.cmd.'
+    try { $result = @(& $nodeExe (Join-Path $PSScriptRoot 'guardian-db-path.mjs') 2>$null) }
+    catch { throw $problem }
+    if ($LASTEXITCODE -or $result.Count -ne 1) { throw $problem }
     return [string]$result[0]
+}
+function Get-LiveDatabaseFile {
+    $db=Get-Database 'Live'
+    try { $db=[IO.Path]::GetFullPath($db) }
+    catch { throw 'The Live Box database path is invalid. Check backend\.env and reopen Parcel Guardian.cmd.' }
+    if (!(Test-Path -LiteralPath $db -PathType Leaf)) {
+        throw 'The Live Box database file was not found. Check the database path in backend\.env.'
+    }
+    return $db
+}
+if ($CheckLiveDatabasePath) {
+    $null=Get-LiveDatabaseFile
+    Write-Output 'Live Box database path valid. No database or USB device was opened.'
+    exit 0
 }
 function Get-Calibration([string[]]$values) {
     $numbers = foreach ($value in $values) {
@@ -130,7 +157,7 @@ function Start-DemoServer([string]$mode,[string]$db,[string]$portName,[string[]]
     if ($mode -eq 'Live' -and [IO.Path]::GetFullPath($db).StartsWith($syntheticRoot,[StringComparison]::OrdinalIgnoreCase)) {
         throw 'Live Box cannot use a rehearsal database. Select the real SQLite database in backend\.env.'
     }
-    Assert-PortFree 3000
+    Assert-PortFree $webPort
     if (!(Test-Path -LiteralPath (Join-Path $webRoot 'index.html'))) { throw 'Open Tools and click Build website, then try starting again.' }
     if (!$nodeExe) { throw 'Node.js is missing. Install it and reopen the launcher.' }
     if (!(Test-Path -LiteralPath (Join-Path $backend 'node_modules\tsx'))) { throw 'Project dependencies are missing. See README.md for first-time setup.' }
@@ -151,10 +178,14 @@ function Start-DemoServer([string]$mode,[string]$db,[string]$portName,[string[]]
         throw 'The live SQLite file does not exist. Live mode does not create or migrate it automatically.'
     }
     $isLive = $mode -eq 'Live'
+    $script:localConsole = $isLive -and (Test-LocalConsolePreference $local $script:calibration.ownerResidentId)
+    $script:consoleKey = if ($isLive) { [guid]::NewGuid().ToString('N') } else { '' }
     $vars = @{
-        PORT='3000';HOST='127.0.0.1';NODE_ENV='development';DATABASE_URL=$dbUrl;
+        PORT=[string]$webPort;HOST='127.0.0.1';NODE_ENV='development';DATABASE_URL=$dbUrl;
         GUARDIAN_WEB_ROOT=$webRoot;GUARDIAN_LAUNCHED='1';GUARDIAN_REHEARSAL_ID=$runId;
         GUARDIAN_HARDWARE=$(if($isLive){'1'}else{'0'});
+        GUARDIAN_CONSOLE_KEY=$script:consoleKey;
+        GUARDIAN_LOCAL_CONSOLE=$(if($script:localConsole){'1'}else{'0'});
         GUARDIAN_COURIER_CAMERA_DISABLED=$(if($DisableCourierCamera){'1'}else{'0'});
         ENABLE_MOCK_DEVICE_EVENTS=$(if($isLive){'false'}else{'true'});
         GUARDIAN_DEVKIT_PORT=$portName;
@@ -183,6 +214,14 @@ if ($SmokeTest) {
     if (!$nodeExe) { throw 'No Node.' }
     $work = Join-Path ([IO.Path]::GetTempPath()) ('guardian-launcher-smoke-' + [guid]::NewGuid().ToString('N'))
     try {
+        $priorUrl=$env:DATABASE_URL
+        try {
+            $env:DATABASE_URL='file::memory:'
+            $null=Get-LiveDatabaseFile
+            throw 'Live Box accepted an in-memory database.'
+        } catch {
+            if ($_.Exception.Message -notlike 'This window opened with a temporary test database.*') { throw }
+        } finally { $env:DATABASE_URL=$priorUrl }
         $null = Get-Calibration @('6','17','18')
         try { $null = Get-Calibration @('17','16','18'); throw 'Accepted invalid calibration' } catch { if ($_.Exception.Message -eq 'Accepted invalid calibration') { throw } }
         try {
@@ -214,7 +253,7 @@ if ($SmokeTest) {
             Invoke-WebRequest -UseBasicParsing "$browserUrl/api/courier/verify-qr" -Method POST -Headers @{'x-guardian-camera'='1'} -ContentType 'image/jpeg' -Body ([byte[]]@(1,2)) | Out-Null
             throw 'Hardware camera header unexpectedly accepted in rehearsal.'
         } catch { if ($null -eq $_.Exception.Response -or [int]$_.Exception.Response.StatusCode -ne 409) { throw } }
-        $qr = Start-Child 'QR' $nodeExe @('scripts/guardian-rehearse.mjs',$runId,(Join-Path $work 'QR'),'exercise')
+        $qr = Start-Child 'QR' $nodeExe @('scripts/guardian-rehearse.mjs',$runId,(Join-Path $work 'QR'),'exercise') @{GUARDIAN_REHEARSAL_PORT=$webPort}
         Wait-Child $qr 12
         if ($qr.Process.ExitCode -ne 0 -or @(Get-ChildItem (Join-Path $work 'QR') -Filter '*.png').Count -ne 2) { throw ("Rehearsal exercise failed: " + ($qr.Lines -join [Environment]::NewLine)) }
         $qr.Lines | Write-Output
@@ -228,7 +267,7 @@ if ($SmokeTest) {
         Close-Child 'DB Preview'
         Close-Child 'QR'
         Close-Child 'Server'
-        Assert-PortFree 3000
+        Assert-PortFree $webPort
     }
     exit 0
 }
@@ -294,14 +333,22 @@ function Show-Url([string]$path) {
 }
 $heading = Label 'Parcel Guardian' 22 13 770 48 $form
 $heading.Font=[Drawing.Font]::new('Segoe UI',22,[Drawing.FontStyle]::Bold)
-$null=Label 'Start the website from the PC plugged into the box, or run a practice delivery on this PC.' 24 61 770 25 $form
+$modeHint=Label '' 24 61 770 25 $form
 $liveCard=Section 15 16 363 146
 $practiceCard=Section 394 16 363 146
+$liveControls=Section 394 16 363 146
+$liveControls.Visible=$false
+$controlTitle=Label 'Live Box controls' 15 12 330 28 $liveControls
 $liveTitle=Label 'Use the real box' 15 12 330 28 $liveCard
-$practiceTitle=Label 'Practice on this PC' 15 12 330 28 $practiceCard
-foreach ($title in @($liveTitle,$practiceTitle)) { $title.Font=[Drawing.Font]::new('Segoe UI',13,[Drawing.FontStyle]::Bold) }
-$null=Label 'Connect the lock board by USB. Connect the camera too when you want to accept deliveries.' 15 47 328 49 $liveCard
-$null=Label 'Use sample parcels and a practice box. You can try both the Resident and Courier pages.' 15 47 328 49 $practiceCard
+$practiceTitle=Label 'Practice without the box' 15 12 330 28 $practiceCard
+foreach ($title in @($liveTitle,$practiceTitle,$controlTitle)) { $title.Font=[Drawing.Font]::new('Segoe UI',13,[Drawing.FontStyle]::Bold) }
+$liveHint=Label '' 15 47 328 49 $liveCard
+$liveDistance=Label '' 15 41 328 29 $liveCard
+$liveDistance.Font=[Drawing.Font]::new('Segoe UI',13,[Drawing.FontStyle]::Bold)
+$liveDistance.Visible=$false
+$liveDoor=Label '' 15 71 328 24 $liveCard
+$liveDoor.Visible=$false
+$practiceHint=Label '' 15 47 328 49 $practiceCard
 $status=Section 15 179 742 110
 $statusTitle=Label '' 15 11 707 27 $status
 $statusTitle.Font=[Drawing.Font]::new('Segoe UI',13,[Drawing.FontStyle]::Bold)
@@ -322,6 +369,58 @@ function Start-UsbCheck([switch]$ForLiveStart) {
 $toolsStatus=Label 'Box setup' 17 15 708 30 $tools
 $toolsStatus.Font=[Drawing.Font]::new('Segoe UI',13,[Drawing.FontStyle]::Bold)
 $usb=Button 'Check USB and distance' 17 95 224 { In-Ui { Start-UsbCheck } } $tools
+$distanceButton=Button 'Show distance (cm)' 513 95 224 { In-Ui { Switch-DistanceMonitor } } $tools
+$distanceTitle=Label 'Live distance' 17 300 720 37 $tools
+$distanceTitle.Font=[Drawing.Font]::new('Segoe UI',17,[Drawing.FontStyle]::Bold)
+$distanceDetail=Label 'Click Show distance (cm) to read the sensor without starting the website.' 17 344 720 60 $tools
+$script:distanceReading=$null
+$script:distanceError=''
+function Switch-DistanceMonitor {
+    if ($jobs.ContainsKey('Distance')) {
+        Close-Child 'Distance'
+        $script:distanceReading=$null
+    } elseif (!$jobs.ContainsKey('Server') -and !$jobs.ContainsKey('USB') -and !$jobs.ContainsKey('Build')) {
+        $script:distanceError=''
+        $script:distanceReading=$null
+        $null=Start-Child 'Distance' $psExe @('-NoProfile','-ExecutionPolicy','Bypass','-File',
+            (Join-Path $PSScriptRoot 'inspect-guardian-usb.ps1'),'-WatchDistanceForPanel',[string]$PID)
+    }
+    Update-LauncherActions
+}
+function Receive-DistanceReading([string]$line) {
+    if ($line -cnotmatch '^PG1 (\d{1,10}) \d{1,10} (CLOSED|OPEN|UNKNOWN) [A-Z_]+ (ON|OFF) (\d{1,5})$') { return }
+    if ($script:distanceReading -and $script:distanceReading.seq -eq $Matches[1]) { return }
+    $cm=[double]$Matches[4] * 0.0343 / 2
+    $value=if ($cm -eq 0) { 'No echo' } elseif ($cm -lt 2 -or $cm -gt 400) { 'Out of range' }
+        else { $cm.ToString('F2',[Globalization.CultureInfo]::InvariantCulture) + ' cm' }
+    $script:distanceReading=@{seq=$Matches[1];at=[datetime]::UtcNow;value=$value;door=$Matches[2];buzzer=$Matches[3]}
+}
+function Update-DistanceDisplay($watching,$liveMode,$ready) {
+    $showLive=$liveMode -and $ready
+    $liveDistance.Visible=$showLive
+    $liveDoor.Visible=$showLive
+    $liveHint.Visible= !$showLive
+    if (!$showLive -and !$watching) {
+        $script:distanceReading=$null
+        $distanceTitle.Text='Live distance'
+        $distanceDetail.Text=if ($script:distanceError) { $script:distanceError }
+            elseif ($jobs.ContainsKey('Server')) { 'Stop the current run before starting the sensor check.' }
+            else { 'Click Show distance (cm) to read the sensor without starting the website.' }
+        return
+    }
+    $r=$script:distanceReading
+    if (!$r -or ([datetime]::UtcNow-$r.at).TotalMilliseconds -gt 1500) {
+        $title='Distance: Waiting...'
+        $detail='Check the lock board USB connection.'
+    } else {
+        $title='Distance: '+$r.value
+        $detail='Door: '+$r.door+'     Buzzer: '+$r.buzzer
+    }
+    $distanceTitle.Text=$title
+    $distanceDetail.Text=$detail
+    $liveDistance.Text=$title
+    $liveDoor.Text=$detail
+}
 $preview=Button 'View parcel records' 17 193 224 { In-Ui {
     $dbMode=if($script:mode -eq 'Rehearsal'){'Rehearsal'}else{'Live'}
     $path=Get-Database $dbMode
@@ -333,12 +432,12 @@ $preview=Button 'View parcel records' 17 193 224 { In-Ui {
 $firmware=Button 'Open DevKit sketch folder' 513 239 224 { In-Ui {
     Start-Process explorer.exe -ArgumentList ('"' + (Join-Path $root 'hardware\Parcel_Guardian_DevKit') + '"')
 } } $tools
-$practiceQr=Button 'Open practice QR cards' 17 407 224 { In-Ui {
+$practiceQr=Button 'Open practice QR cards' 15 99 330 { In-Ui {
     if (!$script:rehearsalPath) { throw 'Start Rehearsal first.' }
     $qrFolder=Join-Path $script:rehearsalPath 'QR'
     if (!(Test-Path -LiteralPath (Join-Path $qrFolder '02-registered.png'))) { throw 'Wait for rehearsal QR cards to be prepared.' }
     Start-Process explorer.exe -ArgumentList ('"' + $qrFolder + '"')
-} }
+} } $practiceCard
 $baselineStatus=Label 'Empty the box and close the lid. Click Check USB and distance, then save the empty box reading.' 17 52 720 42 $tools
 $save=Button 'Save empty box reading' 265 95 224 { In-Ui {
     if ($jobs.ContainsKey('Server')) { throw 'Stop Live Box before changing its empty reference.' }
@@ -403,11 +502,12 @@ function Get-CameraStartProblem($camera) {
 }
 function Request-LiveStart {
     if ($jobs.ContainsKey('Server') -or $jobs.ContainsKey('USB') -or $jobs.ContainsKey('Build')) { throw 'Stop the current run or wait for the current check to finish.' }
-    Assert-PortFree 3000
+    Assert-PortFree $webPort
     if (!$script:calibration) {
         throw 'Open Tools. Empty the box and close the lid, then click Check USB and distance and Save empty box reading.'
     }
     if (!(Test-Path -LiteralPath (Join-Path $webRoot 'index.html'))) { throw 'Open Tools and click Build website, then try starting again.' }
+    $script:liveDatabaseFile=Get-LiveDatabaseFile
     Start-UsbCheck -ForLiveStart
 }
 function Start-LiveBox {
@@ -429,7 +529,7 @@ function Start-LiveBox {
     } else {
         $limits = @(Get-Calibration @($script:calibration.presentMax,$script:calibration.emptyMin,$script:calibration.emptyMax))
     }
-    $db=Get-Database 'Live'
+    $db=$script:liveDatabaseFile
     $job=Start-DemoServer 'Live' $db $script:lastUsb.devKit.port $limits -emptyBaseline $emptyBaseline -DisableCourierCamera:([bool]$cameraProblem)
     $job | Add-Member -NotePropertyName Database -NotePropertyValue $db
     $script:cameraStartProblem=$cameraProblem
@@ -445,18 +545,47 @@ function Start-LiveBox {
     }
 }
 $live=Button 'Start Live Box' 15 99 330 { In-Ui { Request-LiveStart } } $liveCard
-function Start-CameraScan([string]$ticketId) {
+function Start-CameraScan([string]$ticketId,[switch]$OwnerCardTest) {
     $script:cameraFrame = Join-Path ([IO.Path]::GetTempPath()) ('guardian-camera-' + [guid]::NewGuid() + '.jpg')
     $arguments=@('-NoProfile','-ExecutionPolicy','Bypass','-File',(Join-Path $root 'hardware\ESP32_CAM_Camera_Test_Draft\Start-Guardian-Camera.ps1'),'-CameraPort',$script:lastUsb.camera.port,'-FramePath',$script:cameraFrame)
+    $arguments+='-SingleScan'
+    if ($OwnerCardTest) { $arguments+='-OwnerCardTest' }
     if ($ticketId) { $arguments+=@('-TicketId',$ticketId) }
-    $null=Start-Child 'Camera' $psExe $arguments
-    $scanner.Text='Stop Camera'
+    $cameraJob=Start-Child 'Camera' $psExe $arguments
+    $script:cameraEndingAt=$null
+    if ($OwnerCardTest) {
+        $script:cardTest=@{camera=$cameraJob;server=$jobs.Server;client=$script:ownerClient;clock=[Diagnostics.Stopwatch]::StartNew()}
+        Set-LaunchStatus 'Starting the card test' 'Wait for Camera ready. Keep hands clear of the latch. Cancel this test to stop scanning.'
+        Log 'Owner confirmed one registered-card test for up to 30 seconds.'
+        return
+    }
+    $scanner.Text='Stop QR scan'
+    Set-LaunchStatus 'Starting the box camera' 'A valid delivery QR will unlock the real box for 5 seconds. Keep hands clear of the latch.'
     Log 'Starting the box camera.'
 }
 function Stop-CameraScan {
+    $script:cardTest=$null
     Close-Child 'Camera'
     $script:autoTicket=$null
-    $scanner.Text='Start Camera'
+    $script:cameraEndingAt=$null
+    $scanner.Text='Scan delivery QR'
+}
+function Show-CameraFeedback([string]$line) {
+    switch -Wildcard ($line) {
+        'Owner test ready*' { Set-LaunchStatus 'Camera ready - owner test' 'Show 02-registered.png now. A match can unlock this empty box once. No parcel will be registered.' }
+        'Wrong test card*' { Set-LaunchStatus 'QR read - wrong card' 'Show 02-registered.png. No unlock requested.' }
+        'Practice card read*' { Set-LaunchStatus 'Practice card read - no unlock' 'Stop this scan and choose Test registered card for an owner test. For a delivery, show a fresh QR from Courier.' }
+        'Waiting for parcel QR*' { Set-LaunchStatus 'Camera ready' 'In Courier, enter a registered tracking number. Show the new QR to the box camera. A valid scan opens the real box.' }
+        'Camera tip*' { Set-LaunchStatus 'Scanning for a delivery QR' $line }
+        'QR read*' { Set-LaunchStatus 'QR read' 'Checking the registered parcel and the box. Wait for unlock confirmation.' }
+        'Accepted*' {
+            $script:unlockUntil=[datetime]::UtcNow.AddSeconds(5)
+            Set-LaunchStatus 'QR accepted - open the door now' 'The lock board confirmed the 5-second release. Put the parcel below the sensor and close the door.'
+        }
+        'QR refused*' { Set-LaunchStatus 'QR read - no unlock' $line }
+        'Scan ended*' { Set-LaunchStatus 'QR scan ended' $line }
+        '*No conclusive reply*' { Set-LaunchStatus 'Unlock not confirmed' 'Check the box and Courier page. No automatic retry was made.' }
+    }
 }
 function Sync-CameraDemand {
     if ($script:mode -ne 'Live' -or !$script:announced -or $script:cameraStartProblem -or !$script:lastUsb.camera.port) { return }
@@ -464,14 +593,22 @@ function Sync-CameraDemand {
         $poll=$script:cameraPoll
         $script:cameraPoll=$null
         try { $id=($poll.GetAwaiter().GetResult() | ConvertFrom-Json).id } catch { return }
-        if ($script:autoTicket -and $script:autoTicket -ne $id) {
+        if ($script:cardTest -and $id) {
             Stop-CameraScan
+            Log 'Owner test cancelled because a delivery QR is waiting.'
+        }
+        if ($script:autoTicket -and $script:autoTicket -ne $id) {
+            # Let the child print the verification result before releasing the port.
+            if (!$script:cameraEndingAt) { $script:cameraEndingAt=[datetime]::UtcNow.AddSeconds(1) }
+            if ([datetime]::UtcNow -lt $script:cameraEndingAt) { return }
+            Stop-CameraScan
+            Set-LaunchStatus 'QR scan ended' 'Check the Courier page for the result. Create a new delivery QR if the old one expired.'
             Log 'The delivery QR no longer needs the camera.'
         }
         if ($id -ne $script:suppressedTicket) { $script:suppressedTicket=$null }
-        if ($id -cmatch '^[A-Za-z0-9_-]{32}$' -and !$jobs.ContainsKey('Camera') -and $id -ne $script:suppressedTicket) {
+        if ($id -cmatch '^[A-Za-z0-9_-]{32}$' -and $id -ne $script:suppressedTicket) {
             $script:suppressedTicket=$id
-            Start-CameraScan $id
+            if (!$jobs.ContainsKey('Camera')) { Start-CameraScan $id }
             $script:autoTicket=$id
         }
     }
@@ -480,17 +617,56 @@ function Sync-CameraDemand {
         $script:cameraPoll=$cameraHttp.GetStringAsync("$browserUrl/api/courier/camera-demand")
     }
 }
-$scanner=Button 'Start Camera' 513 193 224 { In-Ui {
+$testCard=Button 'Test registered card' 15 99 330 { In-Ui {
+    if ($script:cardTest) {
+        Stop-CameraScan
+        Set-LaunchStatus 'Card test cancelled' 'No unlock requested.'
+        Log 'Owner cancelled the card test.'
+        return
+    }
+    if (!(Test-LiveControls) -or $script:cameraStartProblem -or $jobs.ContainsKey('Camera') -or
+        $script:ownerRequest -or $script:ownerBusy -or [datetime]::UtcNow -lt $script:unlockUntil) { return }
+    $script:ownerBusy=$true
+    $server=$jobs.Server
+    try {
+        if (!(Confirm-ConsoleAccess)) { return }
+        if ([Windows.Forms.MessageBox]::Show($form,'Allow one real 5-second unlock if the camera reads 02-registered.png within 30 seconds? Anyone holding a copy can trigger this test. Stay at the empty box and keep hands clear of the latch. No delivery will start.','Owner card test','YesNo','Warning','Button2') -ne 'Yes') { return }
+        if (!(Test-LiveControls) -or $jobs.Server -ne $server -or !$script:ownerClient -or $jobs.ContainsKey('Camera')) { return }
+        $waiting=$cameraHttp.GetStringAsync("$browserUrl/api/courier/camera-demand").GetAwaiter().GetResult() | ConvertFrom-Json
+        if ($waiting.id) { throw 'Finish or cancel the current Courier QR before testing the card.' }
+        Start-CameraScan -OwnerCardTest
+    } finally { $script:ownerBusy=$false; Update-LauncherActions }
+} } $liveCard
+$scanner=Button 'Scan delivery QR' 15 48 158 { In-Ui {
     if ($script:mode -ne 'Live' -or !$script:announced -or !$script:lastUsb) { throw 'Start Live Box first.' }
     if ($script:cameraStartProblem) { throw 'Reconnect the box camera, then stop and start Live Box again.' }
     if ($jobs.ContainsKey('Camera')) {
         Stop-CameraScan; Log 'Camera stopped.'
+        Set-LaunchStatus 'Camera stopped' 'A QR already submitted may still be processed. Check Courier before trying again.'
         return
     }
-    if ([Windows.Forms.MessageBox]::Show('The box camera will scan until stopped. Only a current delivery QR issued by the website can request a real unlock.','Start hardware camera','OKCancel','Warning') -ne 'OK') { return }
+    if ([Windows.Forms.MessageBox]::Show($form,'Scan for up to 2 minutes? A current Courier QR can unlock the real door and start a real delivery. For 02-registered.png, cancel and choose Test registered card.','Scan for a delivery','OKCancel','Warning','Button2') -ne 'OK') { return }
+    if (!(Test-LiveControls) -or $jobs.ContainsKey('Camera')) { return }
+    $script:suppressedTicket=$null
     Start-CameraScan
-} } $tools
+} } $liveControls
+$muteBox=Button 'Mute buzzer' 185 48 160 { In-Ui { Invoke-ConsoleOwnerAction 'mute' } } $liveControls
+$unlockBox=Button 'Unlock for 5 seconds' 15 96 188 { In-Ui { Invoke-ConsoleOwnerAction 'unlock' } } $liveControls
+$ownerSession=Button 'Owner sign-in' 215 96 130 { In-Ui {
+    if ($script:ownerBusy -or $script:ownerRequest -or !(Test-LiveControls)) { return }
+    $script:ownerBusy=$true
+    try {
+        if ($script:ownerClient) {
+            Disconnect-ConsoleOwner
+            Set-LaunchStatus 'Owner signed out' 'The door and buzzer buttons will ask you to sign in again.'
+        } else { $null=Show-ConsoleOwnerLogin }
+    } finally { $script:ownerBusy=$false; Update-LauncherActions }
+} } $liveControls
 function Stop-Run {
+    Close-Child 'Distance'
+    $script:distanceReading=$null
+    Disconnect-ConsoleOwner
+    $script:suppressedTicket=$null
     $script:startingLiveShare=$false
     $script:liveStartRequested=$false
     Stop-Share
@@ -500,9 +676,9 @@ function Stop-Run {
     Set-LaunchStatus 'Stopped' 'You can start the real box or a new rehearsal here.'
     Log 'Run stopped.'
 }
-$stop=Button 'Stop Demo' 580 313 177 { In-Ui { Stop-Run }; Update-LauncherActions }
-$resident=Button 'Open Resident' 15 313 168 { In-Ui { Show-Url '/' } }
-$courier=Button 'Open Courier' 195 313 168 { In-Ui { Show-Url '/courier' } }
+$stop=Button 'Stop Demo' 580 302 177 { In-Ui { Stop-Run }; Update-LauncherActions }
+$resident=Button 'Open Resident' 15 302 168 { In-Ui { Show-Url '/' } }
+$courier=Button 'Open Courier' 195 302 168 { In-Ui { Show-Url '/courier' } }
 $dbButton=Button 'Show database file' 265 193 224 { In-Ui {
     $dbMode=if($script:mode -eq 'Rehearsal'){'Rehearsal'}else{'Live'}
     $db=Get-Database $dbMode
@@ -518,31 +694,36 @@ $build=Button 'Build website' 265 239 224 { In-Ui {
     Log 'Building the web app...'
 } } $tools
 function Start-HttpsShare {
-    if ($script:mode -ne 'Live' -or !$script:announced -or !$jobs.ContainsKey('Server')) {
-        throw 'Start Live Box and wait for the website to open before sharing.'
+    if ($script:mode -notin @('Live','Rehearsal') -or !$script:announced -or !$jobs.ContainsKey('Server')) {
+        throw 'Start Live Box or Rehearsal and wait for the website to open before sharing.'
     }
-    if ($script:cameraStartProblem) { throw 'Reconnect the box camera, then stop and start Live Box again before sharing.' }
+    $shareArgs=@('--no-warnings','--experimental-sqlite','scripts/guardian-https-share.mjs',$script:mode)
+    if ($script:mode -eq 'Rehearsal') {
+        $shareArgs += $script:rehearsalId
+    } else {
+        if ($script:cameraStartProblem) { throw 'Reconnect the box camera, then stop and start Live Box again before sharing.' }
+        $shareArgs += @($jobs.Server.Database,[string]$script:calibration.ownerResidentId)
+    }
     Assert-PortFree 3010
-    $null=Start-Child 'Share' $nodeExe @('--no-warnings','--experimental-sqlite','scripts/guardian-https-share.mjs',
-        $jobs.Server.Database,[string]$script:calibration.ownerResidentId)
+    $null=Start-Child 'Share' $nodeExe $shareArgs
     $share.Text='Stop sharing'
     Set-LaunchStatus 'Getting the invitation link' 'You can use the website on this PC while the phone link is being prepared.'
     Log 'Starting HTTPS sharing. The invitation appears when the public page responds.'
 }
-$share=Button 'Share invitation' 375 313 190 { In-Ui {
+$share=Button 'Share invitation' 375 302 190 { In-Ui {
     if ($jobs.ContainsKey('Share')) {
         Stop-Share
-        Set-LaunchStatus 'Live Box is running' 'Open Resident or Courier on this PC. Click Share invitation when you want someone to try it on a phone.'
+        Set-LaunchStatus 'Sharing stopped' 'You can still use Resident and Courier on this PC.'
         Log 'HTTPS sharing stopped.'
     } else {
         Start-HttpsShare
     }
 } }
 $share.Enabled=$false
-$shareLink=Textbox '' 17 373 548
+$shareLink=Textbox '' 17 364 548
 $shareLink.AccessibleName='Invitation link for phones'
 $shareLink.ReadOnly=$true
-$copyShare=Button 'Copy invitation link' 580 365 177 { In-Ui {
+$copyShare=Button 'Copy invitation link' 580 356 177 { In-Ui {
     [Windows.Forms.Clipboard]::SetText($shareLink.Text)
     Set-LaunchStatus 'Invitation link copied' 'Paste the link into a message for your Resident or Courier testers.'
     Log 'Invitation link copied.'
@@ -573,18 +754,64 @@ function Update-LauncherActions {
     $checking=$jobs.ContainsKey('USB')
     $building=$jobs.ContainsKey('Build')
     $ready=$running -and $script:announced
-    $canStart=!$running -and !$checking -and !$building
+    $watching=$jobs.ContainsKey('Distance')
+    $canStart=!$running -and !$checking -and !$building -and !$watching
+    $liveMode=($script:mode -eq 'Live' -and $running) -or ($checking -and $script:liveStartRequested)
+    $practiceMode=$running -and $script:mode -eq 'Rehearsal'
+    $practiceCard.Visible=!$liveMode
+    $liveControls.Visible=$liveMode
+    $liveCard.Visible=!$practiceMode
+    $practiceCard.Left=if ($practiceMode) { 15 } else { 394 }
+    $practiceCard.Width=if ($practiceMode) { 742 } else { 363 }
+    $practiceTitle.Text=if ($practiceMode) { 'Practice mode' } else { 'Practice without the box' }
+    $practiceHint.Width=if ($practiceMode) { 705 } else { 328 }
+    $practiceHint.Text=if ($practiceMode) { 'Use Open Courier to try a registered or unregistered practice QR card. Both cards are for this practice session only.' }
+        else { 'Try Resident and Courier here or share a practice link. No hardware is needed.' }
+    $rehearse.Visible=!$practiceMode
+    $modeHint.Text=if ($liveMode -and $script:localConsole) { 'This PC can open the real box without signing in. Lock your PC when you step away.' }
+        elseif ($liveMode) { 'Live Box uses the real door. Only share the invitation with people you trust.' }
+        elseif ($practiceMode) { 'Practice only. No real door will open. Stop practice to switch to Live Box.' }
+        else { 'Start Live Box or Rehearsal, then use Share invitation to invite phone users.' }
+    $liveTitle.Text=if ($liveMode) { 'Live Box' } else { 'Use the real box' }
+    $liveHint.Text=if (!$liveMode) { 'Connect the lock board by USB. Connect the camera too when you want to accept deliveries.' }
+        elseif (!$ready) { 'Checking USB connections and starting the website.' }
+        elseif ($script:cameraStartProblem) { 'Camera unavailable. The owner can still unlock the box or mute the buzzer.' }
+        else { 'Use 02-registered.png for a one-time owner test. For a real delivery, use a fresh Courier QR.' }
+    $live.Visible=!$liveMode
     $live.Enabled=$canStart
     $rehearse.Enabled=$canStart
     $usb.Enabled=$canStart
     $build.Enabled=$canStart
     $save.Enabled=$canStart -and $script:lastUsb.devKit.protocol -eq 'PG1' -and @($script:lastUsb.devKit.emptyCandidateCm).Count -eq 24
-    $stop.Enabled=$running -or $checking
-    $stop.Text=if ($ready) { 'Stop Demo' } else { 'Cancel startup' }
+    $distanceButton.Enabled=$canStart -or $watching
+    $distanceButton.Text=if ($watching) { 'Stop distance check' } else { 'Show distance (cm)' }
+    Update-DistanceDisplay $watching $liveMode $ready
+    if ($watching) { $modeHint.Text='Reading the sensor only. Stop the distance check before starting Live Box.' }
+    $stop.Enabled=$running -or $checking -or $watching
+    $stop.Text=if ($watching) { 'Stop distance check' } elseif (!$running -and !$checking) { 'Stop Demo' } elseif (!$ready) { 'Cancel startup' }
+        elseif ($liveMode) { 'Stop Live Box' } else { 'Stop practice' }
     $resident.Enabled=$ready
     $courier.Enabled=$ready -and !$script:cameraStartProblem
-    $scanner.Enabled=$courier.Enabled -and $script:mode -eq 'Live'
-    $share.Enabled=$scanner.Enabled
+    $cameraAvailable=$courier.Enabled -and $script:mode -eq 'Live'
+    $scanner.Enabled=$cameraAvailable -and !$script:cardTest
+    $controlsReady=(Test-LiveControls) -and !$script:ownerBusy -and !$script:ownerRequest
+    $testCard.Visible=$liveMode
+    $testCard.Enabled=$cameraAvailable -and ($script:cardTest -or ($controlsReady -and !$jobs.ContainsKey('Camera') -and [datetime]::UtcNow -ge $script:unlockUntil))
+    $testCard.Text=if ($script:cardTest) { 'Cancel card test (' + [Math]::Max(0,30-[int][Math]::Floor($script:cardTest.clock.Elapsed.TotalSeconds)) + 's)' } else { 'Test registered card' }
+    $muteBox.Enabled=$controlsReady
+    $unlockBox.Enabled=$controlsReady -and !$script:cardTest -and [datetime]::UtcNow -ge $script:unlockUntil
+    if ($ready -and [datetime]::UtcNow -ge $script:unlockUntil -and $statusTitle.Text -like '* - open the door now') {
+        if ($statusTitle.Text -like 'QR accepted*') {
+            Set-LaunchStatus 'Opening window ended' 'If you opened the door, put the parcel inside and close it. Otherwise check Courier for the retry option.'
+        } else {
+            Set-LaunchStatus 'Opening window ended' 'Close the door when finished. Check that the latch caught.'
+        }
+    }
+    $ownerSession.Visible= !$script:localConsole
+    $unlockBox.Width=if ($script:localConsole) { 330 } else { 188 }
+    $ownerSession.Enabled= !$script:localConsole -and $controlsReady -and !$script:cardTest
+    $ownerSession.Text=if ($script:ownerClient) { 'Sign out' } else { 'Owner sign-in' }
+    $share.Enabled=$cameraAvailable -or ($ready -and $script:mode -eq 'Rehearsal')
     $copyShare.Enabled=$share.Enabled -and $shareLink.TextLength -gt 0
     $shareLink.Enabled=$copyShare.Enabled
     $copyShare.Visible=$copyShare.Enabled
@@ -631,20 +858,37 @@ $timer=[Windows.Forms.Timer]::new()
 $timer.Interval=250
 $timer.Add_Tick({
     In-Ui {
+        if ($script:cardTest -and $script:cardTest.clock.Elapsed.TotalSeconds -ge 30) {
+            Stop-CameraScan
+            Set-LaunchStatus 'Card test timed out' 'No unlock requested. Click Test registered card to try again.'
+            Log 'Card test expired without an unlock request.'
+        }
         foreach ($name in @($jobs.Keys)) {
             if (!$jobs.ContainsKey($name)) { continue }
             $job=$jobs[$name]
             Read-Child $job
             if ($name -notin @('USB','DB Preview')) {
                 foreach ($line in $job.Lines) {
+                    if ($name -in @('Server','Distance') -and $line.StartsWith('PG1 ')) {
+                        Receive-DistanceReading $line
+                        continue
+                    }
                     if ($name -eq 'Share' -and $line -match '^GUARDIAN_SHARE_READY (https://[a-z0-9.-]+\.ts\.net/join#[A-Za-z0-9_-]{43})$') {
                         $shareLink.Text=$Matches[1]
                         $copyShare.Enabled=$true
                         Log 'HTTPS invitation ready. Copy the link for Resident and Courier testers.'
-                        Set-LaunchStatus 'Invitation ready' 'Click Copy invitation link to share with Resident and Courier testers.'
+                        if ($script:mode -eq 'Rehearsal') {
+                            Set-LaunchStatus 'Practice invitation ready' 'Copy the link for testers. This same link opens the real box website when you share Live Box.'
+                        } else {
+                            Set-LaunchStatus 'Live Box invitation ready' 'This link now opens the real box website, including for anyone who received it during practice.'
+                        }
                         continue
                     }
                     Log "[$name] $line"
+                    if ($name -eq 'Camera') {
+                        if ($line -ceq 'Owner test card read') { Complete-OwnerCardTest $job }
+                        else { Show-CameraFeedback $line }
+                    }
                     if ($name -eq 'Server' -and $line -like 'Smart Parcel API listening on 127.0.0.1:*') { $job.SawReady=$true }
                 }
                 $job.Lines.Clear()
@@ -653,6 +897,10 @@ $timer.Add_Tick({
                 $code=$job.Process.ExitCode
                 $lines=$job.Lines -join [Environment]::NewLine
                 Close-Child $name
+                if ($name -eq 'Distance') {
+                    $script:distanceError=if ($code -eq 2) { 'Connect one lock board by USB, then try again.' }
+                        else { 'Close Arduino Serial Monitor, check the lock board USB cable and try again.' }
+                }
                 if ($name -eq 'DB Preview') {
                     if ($code -ne 0) { Log 'Could not read the parcel table. Check that the correct database is initialized.' }
                     else { Show-DbPreview $job.DbMode $job.DbPath $lines }
@@ -695,7 +943,7 @@ $timer.Add_Tick({
                 if ($name -eq 'Seed') {
                     if ($code -eq 0 -and $jobs.ContainsKey('Server')) {
                         $script:announced=$true
-                        Set-LaunchStatus 'Rehearsal is ready' ("Practice sign-in: resident@parcel-guardian.test / PracticeOnly-2026!" + [Environment]::NewLine + 'Open Courier and the practice QR cards to try a delivery.')
+                        Set-LaunchStatus 'Rehearsal is ready' ("Practice sign-in: resident@parcel-guardian.test / PracticeOnly-2026!" + [Environment]::NewLine + 'Click Share invitation to practice on a phone. No real door will open.')
                         Log 'REHEARSAL ONLY - Sign in: resident@parcel-guardian.test | PracticeOnly-2026!'
                         Log 'Open Courier, then use Rehearsal QR to find both cards. Try unregistered first, then registered. No physical lock moves.'
                         Show-Url '/'
@@ -718,7 +966,10 @@ $timer.Add_Tick({
                     if ($code -eq 0) { Set-LaunchStatus 'Website built' 'Return to Start and choose Start Live Box or Start Rehearsal.' }
                     else { Set-LaunchStatus 'Website build failed' 'Open Activity log for details before trying again.' }
                 }
-                if ($name -eq 'Camera') { $script:autoTicket=$null; $scanner.Text='Start Camera' }
+                if ($name -eq 'Camera') {
+                    Stop-CameraScan
+                    if ($code -ne 0) { Set-LaunchStatus 'Camera scan stopped' 'Check the camera USB and Activity log. Close other camera tools, then try scanning again.' }
+                }
                 if ($name -notin @('USB','DB Preview')) { Log "$name ended (exit $code)." }
             }
         }
@@ -731,15 +982,15 @@ $timer.Add_Tick({
             if ($script:mode -eq 'Rehearsal') {
                 if (!$script:rehearsalSeedStarted) {
                     $script:rehearsalSeedStarted=$true
-                    $null=Start-Child 'Seed' $nodeExe @('scripts/guardian-rehearse.mjs',$script:rehearsalId,(Join-Path $script:rehearsalPath 'QR'))
+                    $null=Start-Child 'Seed' $nodeExe @('scripts/guardian-rehearse.mjs',$script:rehearsalId,(Join-Path $script:rehearsalPath 'QR')) @{GUARDIAN_REHEARSAL_PORT=$webPort}
                 }
             } else {
                 $script:announced=$true
                 if ($script:cameraStartProblem) {
-                    Set-LaunchStatus 'Live Box is ready without the camera' 'Sign in through Open Resident with your box-owner account to unlock. To restore deliveries and sharing, reconnect the camera and restart Live Box.'
+                    Set-LaunchStatus 'Live Box is ready without the camera' 'You can still unlock or mute here. To restore deliveries and sharing, reconnect the camera and restart Live Box.'
                     Log 'Web app ready on this PC. Courier delivery and phone sharing are paused.'
                 } else {
-                    Set-LaunchStatus 'Live Box website is ready' 'Open Resident or Courier here. Click Share invitation to let someone use it on a phone.'
+                    Set-LaunchStatus 'Live Box is ready' 'Choose Test registered card for the old sample QR. For a delivery, generate a new QR in Courier.'
                     Log 'Web app ready. Open either role using the buttons above.'
                 }
                 if ($script:startingLiveShare) {
@@ -750,15 +1001,19 @@ $timer.Add_Tick({
                 }
             }
         }
+        Receive-ConsoleOwnerResult
         Sync-CameraDemand
     }
     Update-LauncherActions
 })
-if ($script:startingLiveShare) {
+if ($script:startingLiveShare -or ($StartLive -and !$UiSmokeTest)) {
     $form.Add_Shown({ In-Ui { Request-LiveStart }; Update-LauncherActions })
+} elseif ($WatchDistance -and !$UiSmokeTest) {
+    $form.Add_Shown({ $tabs.SelectedTab=$tools; In-Ui { Switch-DistanceMonitor } })
 }
 $form.Add_FormClosing({
     $timer.Stop()
+    Disconnect-ConsoleOwner
     Stop-Share
     Close-Child 'Camera'
     Close-Child 'Server'
@@ -778,7 +1033,8 @@ if ($UiSmokeTest) {
             switch ($script:uiTestStage) {
                 0 {
                     if ($tabs.SelectedTab -ne $startPage -or !$live.Enabled -or !$rehearse.Enabled -or
-                        $resident.Enabled -or $courier.Enabled -or $share.Enabled -or $stop.Enabled) { throw 'Unexpected initial controls.' }
+                        $resident.Enabled -or $courier.Enabled -or $share.Enabled -or $stop.Enabled -or
+                        $muteBox.Enabled -or $unlockBox.Enabled -or $scanner.Enabled) { throw 'Unexpected initial controls.' }
                     $live.PerformClick()
                     if ($statusDetail.Text -notlike '*Save empty box reading*' -or $jobs.Count -ne 0) { throw 'Missing setup did not produce an actionable message without starting Live Box.' }
                     $missing=[pscustomobject]@{
@@ -797,13 +1053,50 @@ if ($UiSmokeTest) {
                     $cameraFailure.camera.status='NOT_UNIQUELY_IDENTIFIED'
                     if ((Get-LockBoardStartProblem $cameraFailure) -or
                         (Get-CameraStartProblem $cameraFailure.camera) -notlike '*camera was not found*') { throw 'A missing camera must leave the lock board available.' }
+                    $jobs['Distance']=$true
+                    try {
+                        Receive-DistanceReading 'PG1 772 1 OPEN DOOR_NOT_CLOSED OFF 3416'
+                        Update-LauncherActions
+                        if ($distanceTitle.Text -ne 'Distance: 58.58 cm' -or $distanceDetail.Text -notlike '*OPEN*OFF' -or
+                            $live.Enabled -or $usb.Enabled -or !$distanceButton.Enabled) { throw 'Standalone distance display failed.' }
+                    } finally { $jobs.Remove('Distance') }
                     try {
                         $jobs['Server']=$true
                         $script:mode='Live'
                         $script:announced=$true
+                        Update-LauncherActions
+                        if (!$muteBox.Enabled -or !$unlockBox.Enabled -or !$scanner.Enabled -or !$ownerSession.Enabled -or !$testCard.Enabled -or !$testCard.Visible -or
+                            $practiceCard.Visible -or !$liveControls.Visible -or $practiceQr.Visible) {
+                            throw 'Missing Live Box controls.'
+                        }
+                        if (!$liveDistance.Visible -or $liveHint.Visible -or $liveDistance.Text -ne 'Distance: 58.58 cm') { throw 'Live distance missing.' }
+                        Receive-DistanceReading 'PG1 773 1 CLOSED NO_ECHO OFF 0'
+                        Update-LauncherActions
+                        if ($liveDistance.Text -ne 'Distance: No echo') { throw 'Zero must not display as 0 cm.' }
+                        $script:distanceReading.at=[datetime]::UtcNow.AddSeconds(-2)
+                        Update-LauncherActions
+                        if ($liveDistance.Text -ne 'Distance: Waiting...') { throw 'Stale distance still displayed.' }
+                        $script:localConsole=$true
+                        Update-LauncherActions
+                        if ($ownerSession.Visible -or $ownerSession.Enabled -or !$unlockBox.Enabled -or
+                            !$muteBox.Enabled -or !$testCard.Enabled -or $unlockBox.Width -ne 330) {
+                            throw 'Local console must hide sign-in and keep the confirmed controls available.'
+                        }
+                        $script:localConsole=$false
+                        Update-LauncherActions
+                        Show-CameraFeedback 'QR read. Checking the delivery with the website.'
+                        if ($statusTitle.Text -ne 'QR read') { throw 'QR reading feedback missing.' }
+                        Show-CameraFeedback 'QR refused - Use a fresh QR from Courier.'
+                        if ($statusTitle.Text -notlike '*no unlock*') { throw 'QR rejection feedback missing.' }
+                        Show-CameraFeedback 'Accepted; OPEN the unlocked door now'
+                        if ($statusTitle.Text -notlike '*open the door now*') { throw 'QR acceptance feedback missing.' }
+                        Update-LauncherActions
+                        if ($unlockBox.Enabled -or !$muteBox.Enabled) { throw 'Unlock must stay disabled during the pulse.' }
+                        $script:unlockUntil=[datetime]::MinValue
                         $script:cameraStartProblem=Get-CameraStartProblem $cameraFailure.camera
                         Update-LauncherActions
-                        if (!$resident.Enabled -or !$stop.Enabled -or $courier.Enabled -or $scanner.Enabled -or $share.Enabled) {
+                        if (!$resident.Enabled -or !$stop.Enabled -or $courier.Enabled -or $scanner.Enabled -or $testCard.Enabled -or $share.Enabled -or
+                            !$muteBox.Enabled -or !$unlockBox.Enabled) {
                             throw 'Live Box without the camera must keep Resident available and Courier and sharing paused.'
                         }
                     } finally {
@@ -819,7 +1112,8 @@ if ($UiSmokeTest) {
                 1 {
                     if ($script:announced) {
                         if (!$resident.Enabled -or !$courier.Enabled -or !$practiceQr.Visible -or
-                            $share.Enabled -or $copyShare.Enabled) { throw 'Unexpected rehearsal controls.' }
+                            !$share.Enabled -or $copyShare.Enabled -or $scanner.Enabled -or $muteBox.Enabled -or $unlockBox.Enabled -or
+                            !$practiceCard.Visible -or $liveControls.Visible -or $liveCard.Visible -or $testCard.Enabled) { throw 'Unexpected rehearsal controls.' }
                         $cardFolder=Join-Path $script:rehearsalPath 'QR'
                         $cards=@(Get-ChildItem -LiteralPath $cardFolder -Filter '*.png' -File | Select-Object -ExpandProperty Name)
                         if (($cards | Sort-Object) -join ',' -ne '01-unregistered.png,02-registered.png') { throw 'Expected exactly two automatic rehearsal cards.' }
@@ -833,7 +1127,7 @@ if ($UiSmokeTest) {
                 2 {
                     if ($script:previewDisplayed) {
                         $stop.PerformClick()
-                        Assert-PortFree 3000
+                        Assert-PortFree $webPort
                         $unexpectedErrors=@($output.Lines | Where-Object { $_ -like 'Error:*' -and $_ -notlike '*Save empty box reading*' })
                         if ($unexpectedErrors.Count -or $jobs.Count -ne 0 -or $resident.Enabled -or $courier.Enabled -or !$live.Enabled) { throw $output.Text }
                         $script:uiTestOk=$true
