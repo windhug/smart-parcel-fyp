@@ -75,3 +75,11 @@ dist/
 /hardware/ESP32_CAM_Camera_Test_Draft/Start-QR-Unlock-Demo.ps1
 /hardware/ESP32_CAM_Camera_Test_Draft/Capture-Photo-COM*.cmd
 /hardware/ESP32_CAM_Camera_Test_Draft/Scan-QR-COM*.cmd
+/Start-Guardian-Camera.cmd
+/Start-SmartParcel.cmd
+/docs/PARCEL_GUARDIAN_PRESENTATION.txt
+/hardware/ESP32_CAM_Camera_Test_Draft/Capture-Photo.cmd
+/hardware/ESP32_CAM_Camera_Test_Draft/Scan-QR.cmd
+/hardware/ESP32_CAM_Camera_Test_Draft/Receive-CameraPhoto.ps1
+/hardware/ESP32_CAM_Camera_Test_Draft/Decode-QRFrame.cjs
+/hardware/ESP32_CAM_Camera_Test_Draft/Scan-QR-Continuous.ps1

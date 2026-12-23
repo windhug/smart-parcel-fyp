@@ -82,7 +82,7 @@ function Connect-ConsoleOwner([string]$email,[string]$password) {
 }
 
 function Show-ConsoleOwnerLogin {
-    if (!$script:calibration.ownerResidentId) { throw 'Run Set-Guardian-Owner.cmd on this PC, then restart Live Box.' }
+    if (!$script:calibration.ownerResidentId) { throw 'Open the tools folder on this PC and run Set-Guardian-Owner.cmd. Then restart Live Box.' }
     $dialog=[Windows.Forms.Form]::new()
     $dialog.Text='Box owner sign-in'
     $dialog.ClientSize=[Drawing.Size]::new(430,280)

@@ -4,7 +4,7 @@
 
 Parcel Guardian manages one delivery compartment. Residents register parcels, receive notifications and confirm collection. Couriers enter a tracking number without creating an account. The backend checks delivery eligibility and records each change of status.
 
-**For assessment on a Windows PC, choose Start Rehearsal.** This mode uses a fresh SQLite database and a simulated box. You can complete delivery and collection without USB devices, a Telegram bot, a public link or the author's personal data.
+**To try the system without hardware, choose Start Rehearsal.** This mode uses a fresh SQLite database and a simulated box. Delivery and collection work without USB devices, a Telegram bot or a public link.
 
 ## 1. Install and launch
 
@@ -56,7 +56,22 @@ pnpm.cmd exec prisma migrate deploy --config ./prisma7.config.ts
 Set-Location ..
 ```
 
-The default database is `backend/dev.db`. The launcher expects the live database to exist. Follow the [presentation guide](docs/PARCEL_GUARDIAN_PRESENTATION.txt) for the USB check and empty-box calibration before starting Live Box. Use a newly registered Resident and a new tracking number. In Courier, select **Show delivery QR** and present the temporary code to the box camera. The delivery QR expires after two minutes. A successful check gives the Courier five seconds to open the door.
+The default database is `backend/dev.db`. The launcher expects the live database to exist.
+
+### Connect and calibrate the box
+
+1. On the assembled prototype, disconnect the lock's 12 V supply for the USB and distance checks. Close Arduino Serial Monitor and connect both USB data cables to the PC.
+2. Empty the compartment and close the door firmly. Open **Parcel Guardian.cmd → Tools → Check USB and distance**. Verify that the PG1 controller and camera are recognised.
+3. On first use or after moving the box or sensor, choose **Save empty box reading**. The launcher stores 24 closed-door samples on this PC. Never save a reading while a parcel is inside.
+4. When the installed lock is ready for operation, keep hands clear of the latch and restore its normal power supply. Choose **Start Live Box**. Keep the PC awake and both USB cables connected.
+
+### Deliver and collect
+
+1. In Resident, register the expected parcel with a unique tracking number.
+2. In Courier, enter the same number or read it from a photo and check the result. Choose **Show delivery QR**. Present the single-use code to the box camera within two minutes.
+3. When prompted, open the door within five seconds. Place the parcel directly beneath the sensor and close the door. The buzzer sounds if the door stays open for ten seconds. Wait for **Ready for collection**.
+4. The Resident who registered the parcel requests collection, opens the door, removes the parcel and closes the door. Confirm collection only after taking the parcel. Check the final status and notifications.
+5. Choose **Stop Live Box** after use. Close the launcher before disconnecting the boards.
 
 ### Live Box controls on the Start tab
 
@@ -77,8 +92,8 @@ If the camera fails its startup check, manual controls remain available with a r
 
 ## Optional services
 
-- **Box owner** — Run `Set-Guardian-Owner.cmd` for an existing Live Box Resident on the connected PC, then restart the launcher. Owner controls are local.
-- **Telegram** — Run `Set-Guardian-Telegram.cmd` on the connected PC. Verify and save the bot, then restart Live Box. Each Resident links their own chat through **Profile → Connect Telegram**. Rehearsal disables Telegram.
+- **Box owner** — Run [tools/Set-Guardian-Owner.cmd](tools/Set-Guardian-Owner.cmd) for an existing Live Box Resident on the connected PC, then restart the launcher. Owner controls are local.
+- **Telegram** — Run [tools/Set-Guardian-Telegram.cmd](tools/Set-Guardian-Telegram.cmd) on the connected PC. Verify and save the bot, then restart Live Box. Each Resident links their own chat through **Profile → Connect Telegram**. Rehearsal disables Telegram.
 - **Email password reset** — Configure `PUBLIC_APP_URL`, `RESEND_API_KEY` and `PASSWORD_RESET_FROM` privately for a verified sender. Email delivery needs a configured service.
 - **Phone sharing** — With Tailscale Funnel configured on the PC, choose **Share invitation** after the selected mode is ready. The same public address can serve practice or Live Box at different times. Share only with trusted testers and stop sharing afterwards.
 
@@ -91,10 +106,8 @@ Keep credentials, local settings, photographs and database files outside Git. Th
 | [backend](backend/README.md) | Express API, TypeScript, Prisma schema and migrations, QR validation, device adapters and Windows launcher scripts |
 | [Smart Parcel Management System UI](Smart%20Parcel%20Management%20System%20UI/) | React, Vite, Tailwind CSS, OCR and browser checks |
 | [hardware](hardware/) | ESP32-CAM and DevKit firmware, camera utilities and USB communication |
-| [docs](docs/) | Presentation and physical setup instructions |
-| [prompt](prompt/) | Original requirements, architecture and design documents. Use the current guide for operating instructions. |
-
-`Start-SmartParcel.cmd` starts separate development servers on ports 3000 and 8443. `Start-Guardian-Camera.cmd` is a standalone camera utility for a configured hardware server. Use the control panel for the normal demonstration. Close other programs using the same ports first.
+| [tools](tools/) | Optional box owner and Telegram configuration |
+| [references](references/) | Original [requirements](references/PRD_Smart_Parcel_System_FINAL.md), [architecture](references/architecture_Smart_Parcel_System.md) and [interface design](references/design_Smart_Parcel_System.md). Use this README for current operating instructions. |
 
 The optional browser check in `checks/uatRecovery.cjs` requires a separate Playwright installation with Chromium in the frontend environment. The website and launcher run without Playwright.
 

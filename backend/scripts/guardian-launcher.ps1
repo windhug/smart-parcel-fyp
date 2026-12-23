@@ -204,7 +204,7 @@ function Start-DemoServer([string]$mode,[string]$db,[string]$portName,[string[]]
             finally { [Array]::Clear($plain,0,$plain.Length) }
         } catch {
             $vars.TELEGRAM_BOT_TOKEN=''
-            Log 'Telegram alerts are off. Run Set-Guardian-Telegram on this Windows account.'
+            Log 'Telegram alerts are off. Run tools\Set-Guardian-Telegram.cmd with this Windows account.'
         }
     }
     return (Start-Child 'Server' $nodeExe @('--import','tsx','src/server.ts') $vars)
@@ -686,7 +686,7 @@ $dbButton=Button 'Show database file' 265 193 224 { In-Ui {
     Log "$dbMode database: $db"
     Start-Process explorer.exe -ArgumentList ('/select,"' + $db + '"')
 } } $tools
-$report=Button 'Open demo guide' 17 239 224 { In-Ui { Start-Process notepad.exe -ArgumentList ('"' + (Join-Path $root 'docs\PARCEL_GUARDIAN_PRESENTATION.txt') + '"') } } $tools
+$guide=Button 'Open user guide' 17 239 224 { In-Ui { Start-Process notepad.exe -ArgumentList ('"' + (Join-Path $root 'README.md') + '"') } } $tools
 $build=Button 'Build website' 265 239 224 { In-Ui {
     if ($jobs.ContainsKey('Server')) { throw 'Stop the demo before building the web app.' }
     $null=Start-Child 'Build' $nodeExe @('scripts/guardian-build-web.mjs') @{NO_COLOR='1';FORCE_COLOR='0'}

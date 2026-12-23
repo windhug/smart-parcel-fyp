@@ -27,7 +27,7 @@ The [Courier routes](src/routes/courierRoutes.ts) distinguish practice inputs fr
 
 ## Development and checks
 
-Use `../Start-SmartParcel.cmd` for separate local development servers after preparing a dedicated development database. Keep the example environment file free of credentials. Mock events require the mock adapter, an explicit opt-in and a development or test environment.
+Start the system with `Parcel Guardian.cmd` in the repository root. Select **Start Rehearsal** for a separate practice database. Keep the example environment file free of credentials. Mock events require the mock adapter, an explicit opt-in and a development or test environment.
 
 After installing dependencies and generating Prisma Client, the following command runs the software suite from this directory with a temporary database and physical mode disabled.
 
@@ -35,4 +35,4 @@ After installing dependencies and generating Prisma Client, the following comman
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\test-guardian-software.ps1
 ```
 
-The [camera fixture check](scripts/test-guardian-camera-scan.ps1) exercises the scanner with simulated inputs. See the [presentation guide](../docs/PARCEL_GUARDIAN_PRESENTATION.txt) for separate physical checks.
+The [camera fixture check](scripts/test-guardian-camera-scan.ps1) exercises the scanner with simulated inputs. See the [Live Box setup guide](../README.md#connect-and-calibrate-the-box) for physical checks.

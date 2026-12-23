@@ -9,7 +9,7 @@
         if ($matchesFound.Count -eq 1) { return $matchesFound[0] }
     }
     $list = if ($ports.Count) { $ports -join ', ' } else { 'none' }
-    throw "Could not select the camera port. Available ports: $list. Find the CH340 port in Device Manager and pass it to the launcher, for example Capture-Photo.cmd COM7 or Scan-QR.cmd COM7."
+    throw "Could not select the camera port. Available ports: $list. Reconnect the camera USB cable and choose Tools > Check USB and distance in Parcel Guardian."
 }
 
 function Open-CameraSerialPort([IO.Ports.SerialPort]$Serial) {
