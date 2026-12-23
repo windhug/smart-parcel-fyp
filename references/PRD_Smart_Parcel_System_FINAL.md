@@ -1,370 +1,117 @@
-# PRD.md — IoT-Based Smart Delivery and Secure Storage System
+# Parcel Guardian requirements
 
-## 1. Product Overview
+**An IoT-Based Smart Delivery and Secure Storage System**
 
-This project is a functional academic prototype of an **IoT-Based Smart Delivery and Secure Storage System** for residential parcel receiving.
+Implementation review · 23 December 2026
 
-The system combines:
+## 1. Product overview
 
-- a responsive web-based parcel management platform,
-- an IoT-enabled Parcel Guardian Box,
-- QR-based delivery verification,
-- parcel-presence detection,
-- door-status monitoring,
-- electronic locking,
-- local alarm feedback,
-- and Telegram notifications.
+Parcel Guardian is a single-compartment academic prototype. A Resident registers an expected parcel. An accountless Courier obtains a temporary delivery QR code from the website, presents it to the installed camera and deposits the parcel. The Resident requests pickup and confirms removal.
 
-The project preserves the original FYP objectives and scope. Earlier diagrams are **design references, not immutable implementation rules**; revised implementation logic may replace incomplete or impractical earlier flows. The priority is a stable academic prototype. The one-week target is only a development sprint goal.
+## 2. Product goals
 
-## 2. Product Goals
+- Restrict delivery to registered parcels and collection to the owning Resident.
+- Check current door, lock and occupancy evidence before granting ordinary access.
+- Record each parcel transition, provide website notifications and support optional Telegram alerts.
+- Support local operation, invited phone access and isolated software practice.
 
-The MVP should:
+## 3. Roles
 
-1. Allow a Resident to register, view, and manage expected parcels.
-2. Allow a Courier to complete delivery without creating or logging into a courier account.
-3. Verify delivery information using a QR code linked to an eligible parcel record.
-4. Prevent access when the Guardian Box is already occupied or unavailable.
-5. Unlock the Parcel Guardian Box only after successful verification.
-6. Detect whether an object has been deposited inside the box.
-7. Detect whether the access door is open or closed.
-8. Trigger an alarm if the door remains open too long.
-9. Automatically relock the box after the door is closed.
-10. Notify the Resident of important delivery and collection events.
-11. Allow the Resident to remotely unlock the box for collection.
-12. Maintain parcel status history, notification history, and important activity logs.
-13. Support prototype testing and a modest user assessment.
+| Role | Access |
+| --- | --- |
+| Resident | Authenticated access to personal parcels, profile, notifications and collection. |
+| Courier | Temporary delivery flow without a Resident account. No parcel administration or general door control. |
+| Box owner | A designated Resident on the local PC can manage records across accounts, inspect the box and mute the buzzer. The shared website excludes owner controls. |
 
-## 3. User Roles
+## 4. Parcel statuses
 
-### 3.1 Resident
+| Status | Meaning |
+| --- | --- |
+| `PENDING` | Registered and awaiting delivery. |
+| `VERIFIED` | Delivery was authorised at least once. The current attempt may still be in progress or may require a retry. |
+| `READY_FOR_COLLECTION` | The system recorded deposit, closure and electronic relocking. |
+| `COLLECTED` | The owning Resident confirmed pickup through an eligible collection attempt. |
 
-The Resident uses the responsive web application and must authenticate before accessing private functions.
+The sequence is forward only. A retry creates a new access session. Archiving a record does not create another parcel status.
 
-The Resident can:
+## 5. Functional requirements
 
-- register an account,
-- log in and log out,
-- manage basic profile information,
-- register an expected parcel,
-- view parcel status and history,
-- view notification history,
-- receive Telegram notifications,
-- remotely unlock the Parcel Guardian Box for collection,
-- confirm parcel collection,
-- view Guardian Box status where available.
+### FR-01 Resident account and authentication
 
-A native mobile application is not required; the responsive website must remain usable on a phone browser.
+Registration requires a unique email, name and password. The server validates credentials and creates a Resident session. The website supports sign-in, sign-out, profile changes, optional seven-day **Remember me** and email password reset when configured.
 
-### 3.2 Courier
+### FR-02 Register expected parcel
 
-The Courier does **not** require a system account or login in the MVP.
+A Resident enters a unique tracking number, sender and courier service. Expected date, category and comments are optional. Typing, camera capture and photo selection support tracking number entry. The Resident checks the text before submission. The server associates the new `PENDING` record with that Resident. Archived and collected records retain their tracking numbers.
 
-Courier access is temporary and delivery-specific.
+### FR-03 Parcel monitoring
 
-The Courier can:
+Residents can search and filter their own parcels, inspect status history and view notifications. The website distinguishes current device information from stale observations. Deleting a parcel archives it subject to the checks for its status. The local box owner can review active records across accounts and request recovery subject to box and session checks.
 
-- present a parcel QR code to the QR Verification Unit,
-- obtain temporary deposit access after successful verification,
-- open the Parcel Guardian Box,
-- deposit the parcel,
-- close the door.
+### FR-04 QR verification for registered delivery
 
-The Courier must not gain access to Resident information or general system-management functions.
+A Courier enters the registered number. Live Box issues a temporary QR when the parcel and box are eligible. The ESP32-CAM sends a frame to the PC for decoding. The backend validates the ticket, parcel and box state before requesting a release. Scanning a tracking label alone does not authorise access. The system does not verify the Courier's identity with a carrier.
 
-## 4. Core Parcel Statuses
+### FR-05 Temporary delivery session and replay protection
 
-The implementation shall use the following four statuses consistently:
+A waiting QR expires after two minutes and can be claimed once. The default active access session lasts up to ten minutes. A failed or expired deposit leaves the parcel uncollected. A `VERIFIED` parcel can be retried through a fresh attempt once the previous attempt is inactive, the box is available and no conflicting session exists.
 
-`PENDING → VERIFIED → READY_FOR_COLLECTION → COLLECTED`
+### FR-06 Guardian Box availability
 
-### PENDING
-The parcel is registered and waiting for a valid delivery attempt.
+Only one delivery or collection may use the compartment at a time. New delivery requires no uncollected parcel occupying the workflow, confirmed empty space, a closed door, a ready lock and a current device report. Unknown occupancy blocks normal delivery and pickup. The local owner inspection exception is described under FR-14.
 
-### VERIFIED
-The parcel QR/delivery information has been accepted and a temporary delivery session has been created.
+### FR-07 Parcel presence detection
 
-### READY_FOR_COLLECTION
-The parcel has been detected during the authorized delivery session, the door has been closed, and the system has completed the relock action.
+The HC-SR04P measures distance. The PC compares closed-door readings against saved empty-box samples and reports present, absent or unknown. New readings during the authorised opening and closure cycle are required for automatic deposit confirmation. One sensor cannot identify a parcel, weigh it or guarantee detection outside its beam.
 
-### COLLECTED
-The Resident has completed the collection flow and confirmed collection.
+### FR-08 Door status detection
 
-The implementation must not use `APPROVED` or `CONFIRMED` as alternate names for the `VERIFIED` stage.
+The MC-38 magnetic contact reports open or closed independently of the distance sensor. The controller filters contact changes for 40 ms and can report an uncertain contact while it settles.
 
-## 5. Functional Requirements
+### FR-09 Door-open alarm and access timeout
 
-### FR-01 Resident Account and Authentication
+In Live Box, the user has five seconds to open the door after release. A missed opening ends the attempt early only when the controller confirms no opening and the relay has returned to idle. The DevKit sounds the buzzer after ten seconds of continuous opening. The owner may silence the current alarm. Closing the door resets it for the next opening.
 
-The system shall support Resident account registration, login, logout, and basic profile management.
+### FR-10 Automatic relocking
 
-Resident accounts shall use unique email addresses.
+The door is opened and closed by hand. The DevKit de-energises the relay after the five-second pulse, even when the door is still open. The application checks the closed contact and inactive relay. There is no independent sensor for mechanical bolt engagement.
 
-Resident-only functions shall require authentication.
+### FR-11 Delivery completion
 
-Session handling and validation shall prevent unauthorized access to another Resident’s parcels or controls.
+The backend advances the parcel to `READY_FOR_COLLECTION` only after a valid delivery attempt, observed opening and closure, confirmed presence and electronic relocking. It records status history and a website notification. Failure to confirm the deposit leaves the parcel at `VERIFIED`. Optional Telegram delivery cannot reverse the recorded event.
 
-### FR-02 Register Expected Parcel
+### FR-12 Resident collection
 
-The Resident shall be able to register an expected parcel.
+Only the owning Resident can request pickup of an eligible `READY_FOR_COLLECTION` parcel. A collection request starts the access timer. Receiving the delivery notification does not start it.
 
-A parcel record shall include, where applicable:
+- **Normal confirmation.** The system records opening, removal, closure and electronic relocking. The Resident confirms after the box reports empty and locked.
+- **Manual confirmation in Live Box.** If removal is uncertain, the Resident can explicitly confirm having taken the parcel when the latest eligible attempt records opening followed by closure and the device still reports a current closed, locked state. The backend checks for conflicting activity and records the manual decision.
+- **Completion.** Both paths require a second confirmation in the interface. Duplicate or invalid confirmation is rejected. A manual decision updates the parcel record but does not override occupancy for the next delivery.
 
-- tracking number or parcel identifier,
-- sender name,
-- courier service,
-- expected delivery date,
-- parcel category,
-- optional comments,
-- current status,
-- Resident ownership.
+### FR-13 Notifications and activity logging
 
-Any identifier used directly as a QR verification credential shall remain unique across all parcel records, including historical and collected records.
+Website notifications, optional Telegram alerts and internal audit events are separate. Residents link their own private chats after the owner configures the bot. Delivery, collection and door warnings are distinct events. A messaging failure must not erase a parcel update. Sensitive credentials must remain outside logs and public source control.
 
-New expected parcels begin as `PENDING`.
+### FR-14 Backend-to-ESP32 command security
 
-### FR-03 Parcel Monitoring
+The security objective is to reject unauthorised, duplicate and expired commands. The server and adapter check access, command expiry and overlapping operations. The controller enforces local release conditions. The serial protocol assumes a trusted PC and physical USB connection. Independent sender authentication and replay protection at the board are **not implemented**.
 
-The Resident shall be able to view:
+The local console can request a manual inspection without a classified parcel reading. This requires an eligible owner control, a current closed door, a ready controller and no conflicting session. With no echo at all, a compatible board must advertise inspection support. A manual release does not advance parcel status.
 
-- current parcel status,
-- recent parcel activity/history,
-- delivery and collection time where available,
-- current Guardian Box status where available.
+## 6. Hardware requirements
 
-If live device information is unavailable, the interface may display the last recorded value but must clearly indicate that the information is stale or unavailable.
+The prototype uses an ESP32 DevKit V1, an ESP32-CAM with OV2640, one HC-SR04P, an MC-38 contact, an active buzzer, a relay and a separately powered 12 V solenoid. Both boards connect by USB to a Windows PC. The [hardware table](architecture_Smart_Parcel_System.md#4-hardware-and-power) records DevKit pins, signal behaviour, nominal ratings and remaining measurement limits. The original enclosure dimensions were a proposal. No final dimensional measurement is claimed here.
 
-### FR-04 QR Verification for Registered Delivery
+## 7. Non-functional requirements
 
-The QR Verification Unit shall decode parcel-related delivery information.
+- **Reliability.** A stale reading or uncertain acknowledgement must not silently complete a delivery or trigger an automatic repeat pulse.
+- **Usability.** Resident and Courier tasks must work in desktop and mobile browsers with clear prompts for the next action.
+- **Privacy.** The backend checks Resident ownership. The box owner's elevated controls are restricted to the local PC.
+- **Maintainability.** Hardware input and mock input use separate device adapters. Rehearsal data must remain isolated from the live database.
 
-For the prototype, first-time QR verification matches decoded delivery information to an eligible internal `PENDING` parcel record; it does **not** prove the Courier’s real-world identity. Controlled retry for the same `VERIFIED` parcel is allowed under FR-05.
+## 8. Testing and acceptance criteria
 
-The demonstration QR may use a controlled parcel/tracking identifier. Courier-company logistics integration is out of scope.
-
-Before granting access, the system shall verify:
-
-- the parcel record exists,
-- the parcel belongs to the intended Resident/box context,
-- the parcel status is eligible for delivery,
-- the Guardian Box is available and unoccupied,
-- no conflicting delivery or collection session is active.
-
-If verification succeeds:
-
-- create a temporary delivery session,
-- set the parcel status to `VERIFIED` for a first-time delivery, or keep it `VERIFIED` for an authorized retry,
-- authorize one deposit operation,
-- unlock the electronic lock.
-
-If verification fails:
-
-- keep the box locked,
-- provide local failure feedback where appropriate,
-- log the failed attempt.
-
-### FR-05 Temporary Delivery Session and Replay Protection
-
-A successful QR verification shall create a temporary delivery session.
-
-The session shall:
-
-- authorize only the intended deposit operation,
-- expire after a configurable timeout if the operation does not proceed,
-- reject overlapping delivery sessions,
-- reject reuse after successful completion,
-- reject duplicated or expired access attempts,
-- log unsuccessful or expired sessions.
-
-A failed deposit attempt shall not silently advance the parcel to `READY_FOR_COLLECTION`.
-
-A `VERIFIED` parcel may start a new delivery session only when its previous session is inactive/expired, the box is available, no conflicting session exists, and delivery is not completed. The parcel remains `VERIFIED`; no backward transition is required.
-
-### FR-06 Guardian Box Availability
-
-The single-compartment prototype shall accept a new delivery only when the compartment is available.
-
-If an existing parcel is still waiting for collection, another Courier must not be allowed to open the box for a new delivery.
-
-Box availability shall be evaluated separately from parcel status using the latest confirmed physical state. A `COLLECTED` status alone must not make the box available if parcel presence is still detected.
-
-If occupancy, door state, or lock state is unknown or unconfirmed after a failure or communication loss, new physical access shall be denied until a valid state is re-established.
-
-The system shall reject unavailable or uncertain access attempts and provide appropriate feedback.
-
-### FR-07 Parcel Presence Detection
-
-The system shall detect whether an object is present inside the Parcel Guardian Box.
-
-The system does **not** need to:
-
-- measure parcel weight,
-- identify the object,
-- classify parcel type,
-- support all commercial parcel sizes.
-
-The exact presence sensor remains **TBD**.
-
-HC-SR04 may be evaluated as a candidate, but the final sensor shall depend on hardware testing and EE confirmation.
-
-The software shall expose a logical signal such as:
-
-`parcel_present = true / false`
-
-Presence must be evaluated within the active authorized delivery or collection session. A pre-existing object, unstable reading, or sensor error must not automatically complete a delivery.
-
-### FR-08 Door Status Detection
-
-The system shall detect whether the access door is `OPEN` or `CLOSED`.
-
-A magnetic/reed contact is currently proposed, but the exact component remains subject to hardware validation.
-
-Door state and parcel presence shall be treated as separate signals.
-
-### FR-09 Door-Open Alarm and Access Timeout
-
-When an authorized session unlocks the box:
-
-- if the door is never opened before the unlock/session timeout, the session shall expire and the box shall return to a locked state;
-- if the door is opened and remains open beyond the configured door-open timeout, the buzzer shall activate;
-- the door-open event shall be logged;
-- the Resident should be notified when network connectivity is available;
-- the buzzer shall stop when the door is properly closed or the condition is otherwise cleared.
-
-The timeout values shall be configurable during testing.
-
-### FR-10 Automatic Relocking
-
-For the MVP, the Courier or Resident closes the physical door manually.
-
-When the door is detected as closed, the system shall issue the relock action.
-
-For this prototype, **secured** means the door is detected closed and the controller has completed/acknowledged the lock action. Mechanical lock engagement is not independently sensed unless additional feedback hardware is later approved.
-
-Automatic motorized physical door closing is a future enhancement and is not required for the MVP.
-
-### FR-11 Delivery Completion
-
-A parcel may become `READY_FOR_COLLECTION` only when:
-
-- the delivery session is valid,
-- parcel presence is detected during that session,
-- the door is closed,
-- the relock action has completed.
-
-The system shall then:
-
-- update the parcel status,
-- record the delivery event,
-- add a website notification record,
-- send the Resident a Telegram delivery notification.
-
-Telegram delivery failure must not undo an otherwise valid parcel operation.
-
-### FR-12 Resident Collection
-
-The Resident may request remote unlocking only for an authorized parcel in `READY_FOR_COLLECTION`.
-
-The collection flow shall:
-
-1. verify Resident authorization,
-2. create an eligible collection session,
-3. send an authorized unlock command,
-4. allow the Resident to open the box and remove the parcel,
-5. check door state and parcel-presence consistency where available,
-6. relock after the door closes,
-7. allow one valid collection confirmation,
-8. change the parcel status to `COLLECTED`,
-9. keep the box unavailable for new delivery if parcel presence is still detected or physical occupancy cannot be confirmed,
-10. record the event,
-11. create a website notification,
-12. send a Telegram collection notification.
-
-Duplicate or invalid collection confirmations shall be rejected.
-
-### FR-13 Notifications and Activity Logging
-
-The system shall distinguish:
-
-- **Telegram notifications** — important remote alerts,
-- **website notification history** — Resident-facing notification records,
-- **audit/activity logs** — internal operational and security events.
-
-Important log events include:
-
-- account/login events where appropriate,
-- parcel registration,
-- QR verification success/failure,
-- unlock/relock actions,
-- parcel detection events,
-- door open/close,
-- door-open timeout,
-- session expiry,
-- status changes,
-- collection,
-- failed device commands.
-
-Sensitive credentials and secrets must not appear in notifications or logs.
-
-### FR-14 Backend-to-ESP32 Command Security
-
-Physical unlock/relock commands must not be accepted blindly.
-
-`architecture.md` shall define a practical mechanism for the ESP32 to reject unauthorized, duplicated, or expired commands and record failures.
-
-## 6. Hardware Requirements
-
-### Proposed / Preferred
-
-- ESP32 DevKit V1 as the main controller.
-- Electronic solenoid lock (original FYP proposal: 12V; final electrical rating remains subject to hardware validation).
-- Relay or suitable driver circuit.
-- Parcel-presence sensor.
-- Door-status sensor.
-- Active buzzer.
-- QR Verification Unit.
-- Protected enclosure for controller and QR electronics.
-- Approximate prototype envelope: **25 × 20 × 15 cm**, subject to final fabrication.
-
-### Still TBD
-
-- final parcel-presence sensor,
-- exact QR scanner/camera module,
-- relay versus MOSFET driver,
-- final power-supply arrangement,
-- GPIO assignments,
-- voltage/current details,
-- additional lock-position feedback,
-- automatic door-closing motor/mechanism.
-
-Codex must not invent these details before they are approved.
-
-## 7. Non-Functional Requirements
-
-### Reliability
-The prototype shall prioritize repeatable demonstration behavior over unnecessary hardware complexity.
-
-### Usability
-Courier interaction should require as few steps as practical.
-
-The Resident interface shall work on desktop and mobile browsers.
-
-### Security
-- Resident functions require authentication.
-- Courier access is temporary and delivery-specific.
-- Reused, invalid, or expired delivery credentials must not unlock the box.
-- Unlock/relock commands must be authorization-checked.
-- Secrets, API keys, and Telegram tokens must not be hard-coded into frontend code or committed to public source control.
-
-### Maintainability
-Hardware-specific code shall be separated from high-level parcel workflow logic so sensors can be replaced without redesigning the whole system.
-
-### Prototype Scope
-The system is an academic prototype, not a commercial parcel-locker product. The prototype dimensions do not represent support for all parcel sizes.
-
-## 8. Testing and Acceptance Criteria
-
-The prototype should demonstrate:
+These criteria specify what to check. They are not a record of completed tests. Separate mock results, physical observations and human assessments.
 
 1. Resident registration, login, logout, and basic profile handling.
 2. Expected parcel registration with ownership and duplicate validation.
@@ -380,50 +127,20 @@ The prototype should demonstrate:
 12. Delivery does not complete while the door remains open.
 13. Delivery does not complete on sensor error or stale pre-existing presence.
 14. Successful delivery changes status to `READY_FOR_COLLECTION`.
-15. Website and Telegram delivery notifications are produced as designed.
+15. Website delivery notifications are recorded and a linked Telegram account receives the configured alert.
 16. Authorized Resident remote collection works.
 17. Duplicate/invalid collection confirmation is rejected.
 18. Successful collection changes status to `COLLECTED`.
 19. Network/database/ESP32 interruption does not silently produce a successful physical or database state.
-20. Unknown occupancy/door/lock state blocks new access until the state is re-established.
+20. Unknown occupancy, door or lock state blocks ordinary delivery and pickup until valid evidence returns.
 21. Notification delivery failure does not erase the underlying parcel event.
 22. Important events appear in history/audit records.
 23. Stale device status is visibly distinguished from live status.
 
-Testing shall cover normal flows, failures, repeated attempts, disconnected sensors where practical, and temporary communication loss.
+## 9. Out of scope
 
-Final timeout values, repetitions, sensor thresholds, and pass/fail criteria shall be recorded in the test plan after hardware validation.
+Direct integration with courier companies, automatic door closing, a native phone app, unregistered deliveries, multiple compartments, weighing, object classification and commercial weatherproofing are outside this prototype. OCR assists with typing only.
 
-A modest **user assessment** shall also be conducted to evaluate whether users can complete the main Resident registration, delivery, monitoring, and collection tasks.
+## 10. Implementation references
 
-## 9. Out of Scope
-
-- Direct courier-company logistics integration.
-- Warehouse/fleet/route management.
-- Commercial-scale weatherproofing or mass production.
-- Parcel weight measurement or object classification.
-- Support for all parcel sizes.
-- Automatic motorized door closing.
-- Native Android/iOS application for the MVP.
-- OCR/EdgeGateway implementation unless later justified by the finalized QR design.
-- Unexpected Parcel delivery in the required MVP until a trustworthy verification method is defined.
-
-Unexpected Parcel remains a possible future enhancement because the current project has no trusted way to authorize an unregistered delivery without weakening access security.
-
-## 10. Implementation Priority
-
-1. Resident account/authentication and parcel records.
-2. Core four-status parcel workflow.
-3. Box availability logic.
-4. QR verification with a mockable interface.
-5. Temporary delivery-session logic.
-6. ESP32 communication layer.
-7. Door and parcel-presence interfaces.
-8. Lock and buzzer control.
-9. Website notification history and Telegram notifications.
-10. End-to-end registered parcel delivery.
-11. Resident collection.
-12. Failure/recovery testing.
-13. UI refinement and optional enhancements.
-
-When hardware is not yet finalized, development shall use mock device/sensor events instead of inventing hardware assumptions.
+See [system architecture](architecture_Smart_Parcel_System.md) for device and data flows and [interface design](design_Smart_Parcel_System.md) for the screens and user actions.

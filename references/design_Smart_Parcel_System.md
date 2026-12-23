@@ -1,314 +1,95 @@
-# design.md — IoT-Based Smart Delivery and Secure Storage System
+# Parcel Guardian interface design
 
-## 1. Design Goal
+This guide describes the English website and Windows control panel in the 23 December 2026 project. See the [installation guide](../README.md) and [system architecture](architecture_Smart_Parcel_System.md) for setup and technical details.
 
-The interface should be simple enough for an academic prototype while clearly supporting the final PRD and architecture.
+## 1. Entry points
 
-The primary user interface is a **responsive web application for the Resident**. It should work on both desktop and mobile browsers.
+| Interface | User and purpose |
+| --- | --- |
+| Resident website | Register or sign in to manage personal parcels, collection, alerts and profile settings. |
+| Courier website | Use **Courier** to open the delivery flow without a Courier account. Use **Resident** to return. |
+| Windows control panel | Start Rehearsal or Live Box, inspect device status and manage sharing. Local owner controls operate the installed door and buzzer. |
 
-The Courier does not require an account or a normal web dashboard. Courier interaction is limited to the delivery flow at the Parcel Guardian Box using QR verification and physical door access.
+The desktop navigation shows **Dashboard**, **Parcels**, **Register parcel**, **Notifications** and **Profile**. The mobile bottom navigation uses **Home**, **Parcels**, **Register**, **Alerts** and **Profile**. Both layouts use the same account and parcel rules.
 
-The design should prioritize:
+## 2. Resident screens
 
-- clear parcel status,
-- minimal steps,
-- obvious success/error feedback,
-- mobile-friendly layout,
-- clear distinction between live and stale device information.
+### Account and profile
 
----
+Registration asks for a full name, email, password and confirmation. A successful registration starts a session. Sign-in offers **Remember me**. The default browser session cookie has an eight-hour server limit. Selecting **Remember me** allows a persistent session for up to seven days.
 
-## 2. Resident Web Structure
+**Forgot password** uses a one-time email link valid for 30 minutes when email delivery is configured. The installation needs private values for `PUBLIC_APP_URL`, `RESEND_API_KEY` and `PASSWORD_RESET_FROM`. Profile changes require a confirmation dialogue.
 
-Recommended navigation:
+### Dashboard and device state
 
-`Dashboard | Parcels | Register Parcel | Notifications | Profile`
+The dashboard presents status totals, recent parcels, notifications and the Guardian Box panel. The panel distinguishes connection, occupancy, door and lock state. A previous reading may appear as historical information. Only current evidence can enable ordinary access.
 
-On mobile, this may become a compact menu or bottom navigation.
+**Locked** represents the controller's electrical state. Users must close the door by hand. There is no separate bolt-position sensor.
 
-### 2.1 Register Account
+### Register and find a parcel
 
-Fields:
+1. Enter a tracking number, sender and delivery company. The list also supports a company name entered by hand. Category, expected delivery date and comments are optional.
+2. Both roles can type a tracking number or use the phone camera or an existing photo. The user checks the recognised text before submission. When recognition fails, reposition the frame around one line or type the number. The optional retry on the PC sends the selected image area for processing.
+3. **Register parcel** creates a pending record. The list supports search and status filters. The detail page shows parcel information, status history, box state and eligible actions.
+4. **Delete parcel** asks for confirmation. The server checks whether the record may be archived. Removing a record does not physically empty the box.
 
-- Name
-- Email
-- Password
-- Confirm Password
+| Display label | Stored status | Meaning for the Resident |
+| --- | --- | --- |
+| Pending | `PENDING` | Waiting for delivery. |
+| Verified | `VERIFIED` | Delivery has started or needs a fresh attempt. |
+| Ready for collection | `READY_FOR_COLLECTION` | Pickup may be requested when the box is ready. |
+| Collected | `COLLECTED` | The Resident confirmed pickup. |
 
-Behavior:
+### Collection and recovery
 
-- validate required fields,
-- reject duplicate email,
-- show clear validation messages,
-- redirect to Login after successful registration.
+- Choose **Unlock box for collection** for an eligible parcel. Open within five seconds, remove the parcel and close the door. The ten-minute access deadline starts with the request. It does not limit how long a delivered parcel may wait.
+- If the opening window is missed, **Unlock again** becomes available when the previous attempt has ended and the box is ready. The parcel stays ready for collection.
+- When removal and relocking are confirmed, choose **Confirm collection**. If the sensor cannot establish removal, **I’ve taken my parcel** may be available for an eligible Live Box pickup with recorded opening, closure and current lock evidence.
+- Both paths ask **Have you taken your parcel?** Choose **Yes, confirm collection** only after taking it. If the parcel is still inside, cancel and follow the pickup instructions. A manual confirmation does not clear the occupancy sensor.
 
-### 2.2 Login
+## 3. Notifications and Telegram
 
-Fields:
+**Notifications** offers **New** and **All**, individual seen or new actions, **Mark all as seen**, **Previous page** and **Next page**. The website keeps parcel updates separately from internal audit events.
 
-- Email
-- Password
+Telegram is optional in Live Box. The owner configures the bot on the PC. Each Resident chooses **Profile → Connect Telegram**, opens the bot or scans the pairing QR, taps **Start** and returns within five minutes. The website shows the Telegram account for review. **Connect and send test** completes pairing and requests a test message.
 
-Actions:
+If **Start** does not work, use **Start button not working? → Copy command** and send the entire line in the private bot chat. **Disconnect Telegram** turns off that Resident's Telegram alerts. Website notifications continue.
 
-- Login
-- Link to Register Account
+## 4. Courier delivery
 
-Do not include Courier login in the MVP.
+The Courier uses a browser on a phone. The phone camera can read text. The mounted ESP32-CAM reads the delivery QR shown on the phone. These are separate steps.
 
-### 2.3 Dashboard
+| Stage | User action | Feedback |
+| --- | --- | --- |
+| Tracking number | Enter the number registered by the Resident and choose **Show delivery QR**. | Invalid numbers or unavailable box conditions produce a message. |
+| Show QR | Present the entire temporary code to the mounted camera within two minutes. | The page waits for verification. A decoded image alone does not mean access has been granted. |
+| Deposit | At **Open the box now**, pull the door open within five seconds. Place the parcel beneath the sensor and close the door. | The website shows progress. The physical buzzer sounds if the door remains open for ten seconds. |
+| Completion | Wait for **Delivery complete**. | The Resident sees **Ready for collection** after the backend confirms deposit and closure. |
+| Retry | If the opening window expires, follow the prompt to request a new QR once eligible. | The old ticket cannot authorise another opening. A failed deposit does not count as completed. |
 
-The Dashboard should provide a quick overview rather than detailed management.
+The phone and local PC provide visual instructions. The prototype does not require a separate box touchscreen or keypad. The buzzer is an open-door reminder. No success light or volume reduction is assumed.
 
-Recommended content:
+## 5. Local owner and control panel
 
-- number of active parcels,
-- parcels waiting for delivery,
-- parcels ready for collection,
-- latest parcel activity,
-- latest notification,
-- Guardian Box status.
+### Owner setup
 
-Guardian Box status should show useful states such as:
+Open the extracted project's [tools folder](../tools/) in File Explorer on the PC connected to the box. These utilities are optional for Live Box. Skip both for Rehearsal.
 
-- Available
-- Occupied
-- Door Open
-- Door Closed
-- Unavailable
-- State Unknown
+1. **Owner account.** Register a Live Box Resident first. Run [Set-Guardian-Owner.cmd](../tools/Set-Guardian-Owner.cmd), enter the Resident's email and restart the launcher.
+2. **Telegram bot.** Use a dedicated bot with no webhook or other update reader. Run [Set-Guardian-Telegram.cmd](../tools/Set-Guardian-Telegram.cmd). Enter the BotFather token only in the masked field. Choose **Check bot**, verify the username and save. Restart Live Box in the same folder under the same Windows account. The encrypted setting stays on that PC. Each Resident must complete the [private chat setup](#3-notifications-and-telegram).
 
-If device data is not current, display a visible label such as:
+### Controls
 
-`Last updated: [time] — device status may be stale`
+- **Start Live Box** checks the equipment. The panel shows distance in centimetres, contact and buzzer state. **Tools → Show distance (cm)** is a read-only inspection option while the website is stopped. **No echo** indicates that no usable distance was returned.
+- **Scan delivery QR** starts the installed camera. A Courier ticket also starts scanning automatically. If camera startup fails, the local owner can still use eligible controls with a responsive lock board.
+- **Unlock for 5 seconds** asks for confirmation. The console normally requests owner sign-in. Where local access has been configured, the unlocked Windows session can operate those controls. The inspection exception and board compatibility limits are documented in [Serial protocol and trust boundary](architecture_Smart_Parcel_System.md#5-serial-protocol-and-trust-boundary).
+- **Mute buzzer** silences the current opening. Closing the door restores the next reminder.
+- The designated owner can use **Dashboard → Guardian Box** locally for manual controls and manage parcel records across accounts. **Reset box** requires an empty, closed and locked box. A waiting record may need separate review. Manual unlock does not change a parcel's status.
 
-Old device data must not visually appear as confirmed live state.
+## 6. Practice and sharing
 
----
+**Start Rehearsal** creates fictional data. The Courier can enter a tracking number or choose a practice PNG card. The website supplies controls for simulating door, deposit and removal events. The two generated cards demonstrate rejection and acceptance.
 
-## 3. Parcel Management
+In Live Box, **Test registered card** is a separate supervised owner action. After confirmation, the registered sample can cause one real five-second release during the 30-second test window. Cancel the test when finished. It does not create a delivery.
 
-### 3.1 Parcel List
-
-Show the Resident's parcels as cards or a table.
-
-Each parcel should display:
-
-- tracking/parcel identifier,
-- sender,
-- courier service,
-- expected delivery date,
-- current status.
-
-Use only these status labels:
-
-- `PENDING`
-- `VERIFIED`
-- `READY FOR COLLECTION`
-- `COLLECTED`
-
-Provide simple filtering if useful, such as Active and History.
-
-### 3.2 Register Expected Parcel
-
-Fields:
-
-- Tracking / Parcel Identifier
-- Sender Name
-- Courier Service
-- Expected Delivery Date
-- Parcel Category
-- Comments (optional)
-
-Behavior:
-
-- show required-field validation,
-- reject an identifier already used as a QR verification credential,
-- save the parcel as `PENDING`,
-- show confirmation after successful registration.
-
-### 3.3 Parcel Detail
-
-Show:
-
-- parcel information,
-- current status,
-- parcel status history,
-- important delivery/collection events,
-- relevant Guardian Box state.
-
-When status is `READY FOR COLLECTION`, show:
-
-`Unlock Box for Collection`
-
-The button must only be active when the backend considers the request eligible.
-
-When collection is in progress, show a clear session state instead of allowing repeated unlock requests.
-
-After the Resident closes the box, provide:
-
-`Confirm Collection`
-
-If parcel presence or physical box state is uncertain, the interface should warn that the box cannot yet be treated as available for another delivery.
-
----
-
-## 4. Notification Design
-
-### 4.1 Website Notifications
-
-The Notifications page should contain Resident-facing records such as:
-
-- Parcel registered
-- Delivery verified
-- Parcel ready for collection
-- Parcel collected
-- Door left open too long
-- Important device/access failure
-
-Each item may show:
-
-- message,
-- parcel identifier where relevant,
-- date/time,
-- read/unread state.
-
-Audit logs should not be exposed as ordinary Resident notifications.
-
-### 4.2 Telegram
-
-Telegram is the remote notification channel and does not depend on a native mobile app.
-
-Recommended Telegram events:
-
-- parcel successfully delivered / ready for collection,
-- parcel collected,
-- door left open too long,
-- important failure requiring Resident attention.
-
-Avoid sending redundant Telegram messages for every internal system event.
-
----
-
-## 5. Courier Interaction
-
-The Courier does not need a website account.
-
-Expected MVP interaction:
-
-1. Courier presents/scans the parcel QR at the Guardian Box.
-2. System verifies the QR.
-3. If accepted and the box is available, the box unlocks.
-4. Courier opens the door.
-5. Courier deposits the parcel.
-6. Courier manually closes the door.
-7. System relocks.
-8. Delivery completes only after valid parcel presence, closed door, and completed relock action.
-
-The exact physical QR interface is **TBD**.
-
-Do not assume a touchscreen, keypad, courier mobile application, or display unless hardware is later approved.
-
-### Courier Feedback
-
-At minimum, the physical system should provide understandable feedback through the hardware that is eventually selected.
-
-Examples of logical feedback states:
-
-- Verification successful
-- Verification failed
-- Box occupied/unavailable
-- Door left open
-- Delivery completed
-
-The exact LEDs, display, sound pattern, or hardware presentation remain TBD.
-
----
-
-## 6. Error and Safety States
-
-The web interface should provide clear messages for important cases:
-
-- Invalid QR
-- Expired delivery session
-- Box occupied
-- Box state unknown
-- Device offline
-- Unlock request rejected
-- Parcel sensor unavailable
-- Door still open
-- Duplicate collection confirmation
-- Telegram notification failed
-
-A communication or notification failure should not be displayed as a successful physical operation.
-
-If the physical state of the box is unknown, use wording such as:
-
-`Box status cannot currently be confirmed. New access is temporarily blocked.`
-
----
-
-## 7. Responsive Design
-
-The Resident website should be designed mobile-first enough to work comfortably on a phone browser.
-
-Guidelines:
-
-- large touch targets,
-- simple forms,
-- avoid wide tables on small screens,
-- convert parcel tables to cards where necessary,
-- keep important actions visible,
-- do not rely on hover-only interaction,
-- use status text as well as color so status is understandable without color alone.
-
----
-
-## 8. Visual Direction
-
-Use a clean academic/prototype style.
-
-Suggested visual structure:
-
-- light background,
-- simple cards,
-- clear headings,
-- consistent buttons,
-- one visual style for status badges,
-- minimal decorative elements.
-
-The design should look complete enough for FYP demonstration but should not delay implementation for unnecessary visual polish.
-
----
-
-## 9. Screens Required for MVP
-
-Resident:
-
-1. Register Account
-2. Login
-3. Dashboard
-4. Parcel List
-5. Register Parcel
-6. Parcel Detail / Monitoring
-7. Notifications
-8. Profile
-
-Courier:
-
-- no normal authenticated web screens required for the MVP;
-- physical QR verification flow only.
-
-Optional mock/debug screens may exist during development but must not be presented as final user-facing features.
-
----
-
-## 10. Design Constraints
-
-The UI must follow backend authorization and device state; it must not independently assume that an unlock, lock, delivery, or collection succeeded.
-
-Hardware-specific controls must not be designed around unconfirmed hardware.
-
-Unexpected Parcel is not part of the required MVP interface.
-
-When Codex builds the interface before physical hardware is ready, mock device states may be used for development and testing.
+**Share invitation** and **Copy invitation link** provide phone access. Use the complete invitation after a mode change. The address may be the same for practice and live use, but accounts and parcels belong to separate databases. The owner account stays local in Live Box. If a phone cannot reach the website, check that sharing is active, reopen the full link and compare Wi-Fi with mobile data. A local PC check alone cannot prove that a phone can reach the public address.
